@@ -2634,7 +2634,13 @@
             const VA_UNIT_HOURS = '(?:hours?|hrs?|hr|ghante|ghanta|ghanton|gante|ganta|gaante|h)';
             const VA_UNIT_DOLLARS = '(?:dollars?|bucks|usd|cad)';
 
-            let vaState = { pending: null, recognition: null, listening: false };
+            let vaState = {
+                pending: null, recognition: null, listening: false,
+                // Smart voice (Gemini via the sync script): MediaRecorder state
+                recording: false, thinking: false, recorder: null, recStream: null, recChunks: [],
+                recTimer: null, recStartedAt: 0, recDiscard: false,
+                aiSeq: 0, aiDisabledUntil: 0, basicNext: false
+            };
 
             function vaRound2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
             function vaFmtNum(n) { return String(Number((Number(n) || 0).toFixed(2))); }
@@ -3375,9 +3381,12 @@
                 out.innerHTML = `<div id="vaMessage" class="rounded-xl border ${cls} p-3 text-xs font-semibold space-y-2">${html}</div>`;
             }
 
-            function vaRun() {
+            function vaRun(opts) {
+                const skipAi = Boolean(opts && opts.skipAi === true);
                 const input = document.getElementById('vaInput');
                 const text = (input?.value || '').trim();
+                if (vaState.recording) { vaStopRecording(); return; }
+                if (vaState.thinking) return;
                 if (!text) {
                     vaShowMessage('Type or speak a command first — e.g. “Aaj Neha ke 7 hours BC Liquor” or “Is mahine Uber se kitna bana?”', 'warn');
                     return;
@@ -3389,9 +3398,48 @@
                     const q = vaParseQuestion(text);
                     vaRenderAnswer(q, vaAnswerQuestion(q));
                 } else {
-                    vaState.pending = vaParseLog(text);
+                    const ruleResult = vaParseLog(text);
+                    const cfg = syncGetConfig();
+                    // The rule parser stays the first try. Only when it can't read the text, ask the AI.
+                    if (!skipAi && ruleResult.errors.length && cfg && vaState.aiDisabledUntil <= Date.now() && navigator.onLine !== false) {
+                        vaState.pending = null;
+                        vaAiTextFallback(cfg, text, ruleResult);
+                        return;
+                    }
+                    vaState.pending = ruleResult;
                     vaRenderPreview();
                 }
+                document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+
+            async function vaAiTextFallback(cfg, text, ruleResult) {
+                const seq = ++vaState.aiSeq;
+                vaState.thinking = true;
+                vaUpdateMicBtn();
+                vaShowMessage('🤖 Thinking… the quick reader couldn\'t read that, so I\'m asking the AI.', 'info');
+                let result;
+                try { result = await vaAiRequest(cfg, { text }); } catch (err) { result = { ok: false, error: 'error' }; }
+                if (seq !== vaState.aiSeq) return;
+                vaState.thinking = false;
+                vaUpdateMicBtn();
+                if (result.ok) {
+                    const mapped = vaMapAiEntries(result.data, appState.selectedDate || getTodayISO());
+                    if (mapped.items.length) {
+                        mapped.text = text;
+                        mapped.notes.unshift('The quick reader couldn\'t read this, so the AI did — please check each line.');
+                        vaState.pending = mapped;
+                        vaRenderPreview();
+                        document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                } else {
+                    vaAiMarkFailed(result.error);
+                }
+                // AI unavailable or found nothing: show the normal rule-parser result (with any AI note).
+                if (!result.ok) ruleResult.notes.push(`${vaAiFailMessage(result.error)} Showing the basic reader's result.`);
+                else if (result.data && typeof result.data.notes === 'string' && result.data.notes.trim()) ruleResult.notes.push(result.data.notes.trim());
+                vaState.pending = ruleResult;
+                vaRenderPreview();
                 document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
 
@@ -3444,22 +3492,41 @@
             function vaUpdateMicBtn() {
                 const btn = document.getElementById('vaMicBtn');
                 if (!btn) return;
-                btn.textContent = vaState.listening ? '⏹ Stop' : '🎤 Speak';
-                btn.className = vaState.listening
-                    ? 'px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap animate-pulse'
-                    : 'px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap';
+                const base = 'px-4 py-2.5 rounded-xl text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap';
+                if (vaState.thinking) {
+                    btn.textContent = '⏳ Thinking…';
+                    btn.disabled = true;
+                    btn.className = `${base} bg-slate-500 animate-pulse`;
+                    return;
+                }
+                btn.disabled = false;
+                const active = vaState.recording || vaState.listening;
+                btn.textContent = active ? '⏹ Stop' : '🎤 Speak';
+                btn.className = active
+                    ? `${base} bg-rose-600 hover:bg-rose-700 animate-pulse`
+                    : `${base} bg-slate-900 hover:bg-slate-800`;
             }
 
             function vaStopListening() {
+                if (vaState.recording) { vaStopRecording(); return; }
                 if (vaState.recognition && vaState.listening) {
                     try { vaState.recognition.stop(); } catch (e) {}
                 }
             }
 
-            function vaToggleMic() {
+            // Stop everything and throw the audio away (Clear button).
+            function vaAbortVoice() {
+                vaState.aiSeq++;
+                vaState.thinking = false;
+                if (vaState.recording) { vaState.recDiscard = true; vaStopRecording(); }
+                if (vaState.recognition && vaState.listening) { try { vaState.recognition.stop(); } catch (e) {} }
+                vaUpdateMicBtn();
+            }
+
+            function vaToggleMicWebSpeech(note) {
                 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
                 if (!SR) {
-                    vaSetMicStatus('Voice input isn\'t supported in this browser. On iPhone open the app in Safari, on Android use Chrome — or tap the 🎤 dictation key on your keyboard and then tap Check / Ask.', 'error');
+                    vaSetMicStatus((note ? note + ' ' : '') + 'Voice input isn\'t supported in this browser. On iPhone open the app in Safari, on Android use Chrome — or tap the 🎤 dictation key on your keyboard and then tap Check / Ask.', 'error');
                     return;
                 }
                 if (vaState.listening) { vaStopListening(); return; }
@@ -3473,7 +3540,7 @@
                 rec.onstart = () => {
                     vaState.listening = true;
                     vaUpdateMicBtn();
-                    vaSetMicStatus('Listening… speak now. Tap Stop when done, then Check / Ask.', 'live');
+                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when done, then Check / Ask.', 'live');
                 };
                 rec.onresult = (ev) => {
                     let interim = '';
@@ -3498,12 +3565,269 @@
                     vaState.listening = false;
                     vaUpdateMicBtn();
                     const el = document.getElementById('vaMicStatus');
-                    if (el && el.textContent.startsWith('Listening')) {
+                    if (el && el.textContent.includes('Listening…')) {
                         vaSetMicStatus(input && input.value.trim() ? 'Got it — check the text, then tap Check / Ask.' : '', 'info');
                     }
                 };
                 vaState.recognition = rec;
                 try { rec.start(); } catch (err) { vaSetMicStatus('Could not start the microphone. Try again.', 'error'); }
+            }
+
+            // ---------------- Smart voice: record audio -> Gemini (through the sync script) ----------------
+            // The Gemini API key lives only in the Apps Script (Script Property GEMINI_API_KEY).
+            // The app sends the recording to the sync web-app URL with the sync key it already stores.
+            const VA_REC_MAX_MS = 30000;
+            const VA_REC_MIN_MS = 500;
+            const VA_AI_TIMEOUT_MS = 45000;
+            const VA_AI_PERMANENT_ERRORS = ['no_api_key', 'unknown action', 'unauthorized'];
+
+            function vaPickRecMime() {
+                if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+                const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/aac'];
+                for (const c of candidates) { try { if (MediaRecorder.isTypeSupported(c)) return c; } catch (e) {} }
+                return '';
+            }
+
+            function vaCanRecord() {
+                return typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+            }
+
+            function vaIsValidISO(s) {
+                if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+                const d = new Date(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)));
+                return d.getUTCFullYear() === +s.slice(0, 4) && d.getUTCMonth() === +s.slice(5, 7) - 1 && d.getUTCDate() === +s.slice(8, 10);
+            }
+
+            // Turn a voiceParse reply into the same pending structure vaParseLog produces.
+            // Pure with respect to storage: reads appState.rates only, never writes.
+            function vaMapAiEntries(res, defaultISO) {
+                const result = { kind: 'log', text: String((res && res.transcript) || '').trim(), items: [], errors: [], notes: [], ai: true };
+                const list = Array.isArray(res && res.entries) ? res.entries : [];
+                list.forEach(e => {
+                    const member = e && e.member;
+                    const cfg = vaMemberConfig(member);
+                    if (!cfg) { result.errors.push(`Unknown family member "${member}"`); return; }
+                    let stream = e.stream;
+                    if (!cfg.streams.includes(stream) && VA_STREAM_SYNONYM[stream] && cfg.streams.includes(VA_STREAM_SYNONYM[stream])) stream = VA_STREAM_SYNONYM[stream];
+                    if (!cfg.streams.includes(stream)) { result.errors.push(`${member} has no "${stream}" stream (${member}'s streams: ${cfg.streams.join(', ')})`); return; }
+                    const date = vaIsValidISO(e.date) ? e.date : defaultISO;
+                    const isHourly = VA_HOURLY_STREAMS.includes(stream);
+                    const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+                    let hours = num(e.hours);
+                    let amount = num(e.amount);
+                    let rate;
+                    if (isHourly) {
+                        rate = appState.rates[member] || 26;
+                        if (hours === null) {
+                            if (amount !== null && amount > 0 && amount / rate <= 24) {
+                                hours = vaRound2(amount / rate);
+                                result.notes.push(`${member} • ${stream}: heard ${formatMoney(amount)} — converted to ${vaFmtNum(hours)} hrs at ${formatMoney(rate)}/hr.`);
+                            } else {
+                                result.errors.push(`${member} • ${stream}: no hours heard — say hours (e.g. "7 hours BC Liquor").`);
+                                return;
+                            }
+                        }
+                        if (!(hours >= 0 && hours <= 24)) { result.errors.push(`${member} • ${stream}: ${vaFmtNum(hours)} hours in one day looks wrong — not added.`); return; }
+                        amount = vaRound2(hours * rate);
+                    } else {
+                        hours = undefined;
+                        if (amount === null || !(amount > 0)) { result.errors.push(`${member} • ${stream}: no amount heard.`); return; }
+                        amount = vaRound2(amount);
+                    }
+                    const item = {
+                        date,
+                        dateLabel: date === defaultISO ? 'currently selected date' : 'what you said',
+                        member, stream, isHourly,
+                        hours: isHourly ? hours : undefined,
+                        rate: isHourly ? rate : undefined,
+                        rateSource: isHourly ? `${member}'s saved rate` : '',
+                        amount,
+                        mode: 'replace'
+                    };
+                    const dupIdx = result.items.findIndex(it => it.date === item.date && it.member === item.member && it.stream === item.stream);
+                    if (dupIdx !== -1) {
+                        result.notes.push(`${member} • ${stream} was said twice — using the later value.`);
+                        result.items.splice(dupIdx, 1);
+                    }
+                    result.items.push(item);
+                });
+                (Array.isArray(res && res.dropped) ? res.dropped : []).forEach(d => result.errors.push(String(d)));
+                if (res && typeof res.notes === 'string' && res.notes.trim()) result.notes.push(res.notes.trim());
+                return result;
+            }
+
+            // Call the sync script's voiceParse action. Resolves to { ok:true, data } or { ok:false, error }.
+            async function vaAiRequest(cfg, payload) {
+                const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const t = setTimeout(() => ctrl && ctrl.abort(), VA_AI_TIMEOUT_MS);
+                let res;
+                try {
+                    res = await fetch(cfg.url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify(Object.assign({ action: 'voiceParse', key: cfg.key, today: getTodayISO(), defaultDate: appState.selectedDate || getTodayISO() }, payload)),
+                        redirect: 'follow',
+                        cache: 'no-store',
+                        credentials: 'omit',
+                        signal: ctrl ? ctrl.signal : undefined
+                    });
+                } catch (err) {
+                    return { ok: false, error: 'offline' };
+                } finally {
+                    clearTimeout(t);
+                }
+                let data;
+                try { data = JSON.parse(await res.text()); } catch (e) { return { ok: false, error: 'bad_reply' }; }
+                if (!data || data.ok !== true) return { ok: false, error: (data && data.error) || 'bad_reply', detail: data && data.detail };
+                return { ok: true, data };
+            }
+
+            function vaAiFailMessage(error) {
+                if (error === 'no_api_key') return 'Smart voice isn\'t set up yet (the Gemini key is missing on the sync script).';
+                if (error === 'unknown action') return 'Smart voice needs the updated sync script — it hasn\'t been deployed yet.';
+                if (error === 'unauthorized') return 'Smart voice couldn\'t sign in to Cloud Sync (wrong Sync Key).';
+                if (error === 'offline') return 'Smart voice couldn\'t reach the server (no connection).';
+                if (error === 'gemini_error') return 'The AI service didn\'t answer (it may be busy).';
+                if (error === 'bad_audio') return 'The recording couldn\'t be used.';
+                return 'Smart voice had a problem reading that.';
+            }
+
+            function vaAiMarkFailed(error) {
+                if (VA_AI_PERMANENT_ERRORS.includes(error)) vaState.aiDisabledUntil = Date.now() + 10 * 60 * 1000;
+                else vaState.basicNext = true;
+            }
+
+            function vaToggleMic() {
+                if (vaState.thinking) return;
+                if (vaState.recording) { vaStopRecording(); return; }
+                if (vaState.listening) { vaStopListening(); return; }
+                const cfg = syncGetConfig();
+                let reason = '';
+                if (!cfg) reason = 'Smart voice needs Cloud Sync connected — using basic voice instead.';
+                else if (!vaCanRecord()) reason = 'This browser can\'t record audio — using basic voice instead.';
+                else if (vaState.aiDisabledUntil > Date.now() || vaState.basicNext) { reason = 'Using basic voice this time.'; vaState.basicNext = false; }
+                if (reason) { vaToggleMicWebSpeech(reason); return; }
+                vaStartRecording(cfg);
+            }
+
+            async function vaStartRecording(cfg) {
+                let stream;
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+                } catch (err) {
+                    const denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+                    vaSetMicStatus(denied
+                        ? 'Microphone permission was blocked. Allow mic access for this site in your browser settings, or type your entry.'
+                        : 'No microphone found, or it is in use. You can type your entry instead.', 'error');
+                    return;
+                }
+                const mime = vaPickRecMime();
+                let rec;
+                try { rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+                catch (err) {
+                    stream.getTracks().forEach(t => t.stop());
+                    vaToggleMicWebSpeech('Couldn\'t start the recorder — using basic voice instead.');
+                    return;
+                }
+                vaState.recChunks = [];
+                vaState.recStream = stream;
+                vaState.recorder = rec;
+                vaState.recDiscard = false;
+                const actualMime = () => rec.mimeType || mime || 'audio/webm';
+                rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) vaState.recChunks.push(ev.data); };
+                rec.onerror = () => { vaState.recDiscard = true; vaStopRecording(); vaSetMicStatus('The recorder had a problem. Tap Speak to try again, or type your entry.', 'error'); };
+                rec.onstop = () => vaFinishRecording(cfg, actualMime());
+                try { rec.start(); } catch (err) {
+                    stream.getTracks().forEach(t => t.stop());
+                    vaState.recorder = null; vaState.recStream = null;
+                    vaToggleMicWebSpeech('Couldn\'t start the recorder — using basic voice instead.');
+                    return;
+                }
+                vaState.recording = true;
+                vaState.recStartedAt = Date.now();
+                clearTimeout(vaState.recTimer);
+                vaState.recTimer = setTimeout(() => { if (vaState.recording) vaStopRecording(); }, VA_REC_MAX_MS);
+                vaUpdateMicBtn();
+                vaSetMicStatus('Listening… speak now (English, Hindi or both). Tap Stop when done — it stops by itself after 30 seconds.', 'live');
+            }
+
+            function vaStopRecording() {
+                clearTimeout(vaState.recTimer);
+                const rec = vaState.recorder;
+                if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch (e) { vaFinishRecording(null, ''); } }
+            }
+
+            function vaBlobToBase64(blob) {
+                return new Promise((resolve, reject) => {
+                    const fr = new FileReader();
+                    fr.onload = () => { const r = String(fr.result || ''); resolve(r.slice(r.indexOf(',') + 1)); };
+                    fr.onerror = () => reject(fr.error);
+                    fr.readAsDataURL(blob);
+                });
+            }
+
+            async function vaFinishRecording(cfg, mime) {
+                const chunks = vaState.recChunks;
+                const discard = vaState.recDiscard;
+                const heldMs = Date.now() - vaState.recStartedAt;
+                if (vaState.recStream) vaState.recStream.getTracks().forEach(t => t.stop());
+                vaState.recStream = null; vaState.recorder = null; vaState.recChunks = []; vaState.recording = false; vaState.recDiscard = false;
+                clearTimeout(vaState.recTimer);
+                vaUpdateMicBtn();
+                if (discard || !cfg) { vaSetMicStatus(''); return; }
+                const blob = new Blob(chunks, { type: mime });
+                if (heldMs < VA_REC_MIN_MS || blob.size < 800) {
+                    vaSetMicStatus('Didn\'t catch anything — tap Speak, talk, then tap Stop.', 'error');
+                    return;
+                }
+                const seq = ++vaState.aiSeq;
+                vaState.thinking = true;
+                vaUpdateMicBtn();
+                vaSetMicStatus('Thinking… turning your voice into entries.', 'info');
+                let result;
+                try {
+                    const audio = await vaBlobToBase64(blob);
+                    result = await vaAiRequest(cfg, { audio, mimeType: String(mime).split(';')[0] });
+                } catch (err) {
+                    result = { ok: false, error: 'error' };
+                }
+                if (seq !== vaState.aiSeq) return; // cleared / superseded while thinking
+                vaState.thinking = false;
+                vaUpdateMicBtn();
+                if (!result.ok) {
+                    vaAiMarkFailed(result.error);
+                    vaSetMicStatus(`${vaAiFailMessage(result.error)} Tap 🎤 again to use basic voice, or type your entry.`, 'error');
+                    return;
+                }
+                vaApplyAiResult(result.data, '');
+            }
+
+            // Show a successful voiceParse reply. Nothing is saved here — the Confirm screen does that.
+            function vaApplyAiResult(data, fallbackText) {
+                const input = document.getElementById('vaInput');
+                const transcript = String(data.transcript || fallbackText || '').trim();
+                if (input && transcript) input.value = transcript;
+                const defaultISO = appState.selectedDate || getTodayISO();
+                const mapped = vaMapAiEntries(data, defaultISO);
+                if (!mapped.text) mapped.text = transcript;
+                if (mapped.items.length || (mapped.errors.length && !transcript)) {
+                    vaSetMicStatus('Got it — check the entries below, then tap Confirm.', 'info');
+                    vaState.pending = mapped;
+                    vaRenderPreview();
+                    document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    return;
+                }
+                if (!transcript) {
+                    vaSetMicStatus('I couldn\'t hear anything clear. Tap Speak and try again, or type your entry.', 'error');
+                    return;
+                }
+                // No entries: it may be a question ("is mahine kitna bana?") — hand the transcript to Check / Ask.
+                vaSetMicStatus('Heard: “' + transcript + '” — checking it…', 'info');
+                vaRun({ skipAi: true });
+                if (vaState.pending && vaState.pending.kind === 'log' && !vaState.pending.items.length) {
+                    mapped.notes.concat(mapped.errors).forEach(n => vaState.pending.notes.push(n));
+                    vaRenderPreview();
+                }
             }
 
             document.addEventListener('click', (e) => {
@@ -3520,7 +3844,7 @@
                     if (input) { input.value = btn.dataset.text || ''; input.focus(); }
                     vaSetMicStatus('Example filled in — tap Check / Ask.', 'info');
                 } else if (action === 'va-clear') {
-                    vaStopListening();
+                    vaAbortVoice();
                     vaState.pending = null;
                     const input = document.getElementById('vaInput');
                     if (input) input.value = '';
@@ -3557,7 +3881,9 @@
                 parseQuestion: (t) => vaParseQuestion(t),
                 answer: (t) => { const q = vaParseQuestion(t); return { q, a: vaAnswerQuestion(q) }; },
                 isQuestion: (t) => vaIsQuestion(vaNormalize(t)),
-                normalize: (t) => vaNormalize(t)
+                normalize: (t) => vaNormalize(t),
+                mapAiEntries: (res, defaultISO) => vaMapAiEntries(res, defaultISO || getTodayISO()),
+                pickRecMime: () => vaPickRecMime()
             };
 
 
