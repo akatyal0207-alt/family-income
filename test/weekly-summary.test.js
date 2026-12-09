@@ -150,4 +150,54 @@ describe('reminderSendPush_', () => {
     assert.equal(box.fetches[0].opts.headers.Title, 'Family Income — last week');
     assert.equal(box.fetches[0].opts.payload, 'Week summary');
   });
+
+  it('retries ntfy once after 2 seconds on HTTP 429 and then succeeds', () => {
+    const box = ntfyBox([429, 200]);
+    const res = box.reminderSendPush_('hello');
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 200);
+    assert.deepEqual(box.sleeps, [2000]);
+    assert.equal(box.fetches.length, 2);
+    assert.match(box.logs.join('\n'), /HTTP 429/);
+    assert.match(box.logs.join('\n'), /Web push is the primary path/);
+  });
+
+  it('does not retry more than once when ntfy stays rate limited', () => {
+    const box = ntfyBox([429, 429]);
+    const res = box.reminderSendPush_('hello');
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 429);
+    assert.deepEqual(box.sleeps, [2000]);
+    assert.equal(box.fetches.length, 2);
+    assert.match(box.logs.join('\n'), /not delivered/);
+  });
 });
+
+function ntfyBox(statuses) {
+  const box = {
+    props: { NTFY_TOPIC: 'topic-from-property' },
+    fetches: [],
+    sleeps: [],
+    logs: [],
+    PropertiesService: {
+      getScriptProperties() {
+        return { getProperty: (k) => (box.props[k] == null ? null : box.props[k]) };
+      },
+    },
+    UrlFetchApp: {
+      fetch(url, opts) {
+        box.fetches.push({ url, opts });
+        const status = statuses[box.fetches.length - 1];
+        return { getResponseCode: () => status, getContentText: () => '' };
+      },
+    },
+    Utilities: { sleep(ms) { box.sleeps.push(ms); } },
+    Logger: { log(m) { box.logs.push(String(m)); } },
+    LockService: {},
+    ContentService: {},
+    SpreadsheetApp: {},
+    ScriptApp: {},
+  };
+  loadGas(box);
+  return box;
+}

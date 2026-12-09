@@ -767,27 +767,49 @@ function reminderTopic_() {
   return topic;
 }
 
+function reminderPostNtfy_(topic, message, title) {
+  var res = UrlFetchApp.fetch(NTFY_SERVER + encodeURIComponent(topic), {
+    method: 'post',
+    contentType: 'text/plain; charset=utf-8',
+    payload: message,
+    headers: {
+      'Title': title || 'Family Income',
+      'Click': REMINDER_APP_URL,
+      'Tags': 'moneybag',
+      'Priority': 'default'
+    },
+    muteHttpExceptions: true
+  });
+  var status = res.getResponseCode();
+  return { ok: status >= 200 && status < 300, status: status };
+}
+
 function reminderSendPush_(message, title) {
   var topic = reminderTopic_();
   if (!topic) return { ok: false, status: 0, detail: 'no_topic' };
+  var last;
   try {
-    var res = UrlFetchApp.fetch(NTFY_SERVER + encodeURIComponent(topic), {
-      method: 'post',
-      contentType: 'text/plain; charset=utf-8',
-      payload: message,
-      headers: {
-        'Title': title || 'Family Income',
-        'Click': REMINDER_APP_URL,
-        'Tags': 'moneybag',
-        'Priority': 'default'
-      },
-      muteHttpExceptions: true
-    });
-    var status = res.getResponseCode();
-    return { ok: status >= 200 && status < 300, status: status };
+    last = reminderPostNtfy_(topic, message, title);
   } catch (err) {
     return { ok: false, status: -1, detail: String((err && err.message) || err).split(topic).join('***').slice(0, 200) };
   }
+  // ntfy.sh returns 429 to Apps Script because many scripts share Google's egress IPs.
+  // One retry after ~2s. Web push is the primary reminder path; ntfy is the fallback.
+  if (last.status === 429) {
+    Logger.log('ntfy HTTP 429 (rate limited on shared Google IPs). Web push is the primary path. Retrying ntfy once after 2 seconds.');
+    Utilities.sleep(2000);
+    try {
+      last = reminderPostNtfy_(topic, message, title);
+    } catch (err2) {
+      return { ok: false, status: -1, detail: String((err2 && err2.message) || err2).split(topic).join('***').slice(0, 200) };
+    }
+    if (last.status === 429) {
+      Logger.log('ntfy HTTP 429 again after the retry. This ntfy message was not delivered. Web push is the primary reminder path.');
+    } else {
+      Logger.log('ntfy retry finished with HTTP ' + last.status + '.');
+    }
+  }
+  return last;
 }
 
 /**
@@ -861,15 +883,19 @@ function weeklySummaryText_(state, todayIso) {
 }
 
 // =====================================================================
-// Daily Drive backup of the state JSON (keeps the last BACKUP_KEEP files)
+// Daily backup of the state JSON into a separate Google Sheet in Drive
 // =====================================================================
-// Uses the narrow drive.file scope: the script can only see files it created.
-// Run installReminderTriggers() (or installBackupTrigger()) once after pasting.
-// DRIVE_BACKUP_FOLDER_ID is stored when the folder is created. Do not hard-code an id.
+// Uses only the spreadsheets scope (no Drive API, no Cloud project setup).
+// SpreadsheetApp.create makes a "Family Income Backups" spreadsheet in My Drive;
+// its id is stored in Script Property BACKUP_SPREADSHEET_ID. Each run adds one
+// tab named YYYY-MM-DDTHHmmss with the JSON split into 40,000-char cells
+// down column A (cell limit is 50,000). Keeps the newest BACKUP_KEEP tabs.
+// Restore: join column A of a tab top to bottom and JSON.parse it.
 
 var BACKUP_HANDLER = 'backupStateDaily';
 var BACKUP_KEEP = 60;
-var BACKUP_FOLDER_NAME = 'Family Income Backups';
+var BACKUP_BOOK_NAME = 'Family Income Backups';
+var BACKUP_CHUNK = 40000;
 
 function installBackupTrigger_() {
   var existing = ScriptApp.getProjectTriggers();
@@ -882,66 +908,58 @@ function installBackupTrigger_() {
 /** Editor helper: install only the daily backup trigger (also done by installReminderTriggers). */
 function installBackupTrigger() {
   installBackupTrigger_();
-  var msg = 'Daily backup installed: backupStateDaily around 03:00 ' + REMINDER_TZ + '. Keeps the last ' + BACKUP_KEEP + ' JSON files. Folder id is stored in Script Property DRIVE_BACKUP_FOLDER_ID.';
+  var msg = 'Daily backup installed: backupStateDaily around 03:00 ' + REMINDER_TZ + '. Keeps the last ' + BACKUP_KEEP + ' tabs in the "' + BACKUP_BOOK_NAME + '" spreadsheet.';
   Logger.log(msg);
   return msg;
 }
 
-function backupFileName_(stamp) {
-  return 'family-income-' + stamp + '.json';
-}
-
-/** Names are family-income-YYYY-MM-DDTHHmmss.json. Returns the oldest names to trash. Pure. */
+/** Tab names are YYYY-MM-DDTHHmmss. Returns the oldest names to delete. Pure. */
 function backupNamesToTrash_(names, keep) {
-  var mine = (names || []).filter(function (n) { return /^family-income-\d{4}-\d{2}-\d{2}T\d{6}\.json$/.test(String(n)); });
+  var mine = (names || []).filter(function (n) { return /^\d{4}-\d{2}-\d{2}T\d{6}$/.test(String(n)); });
   mine.sort();
   var limit = keep > 0 ? keep : BACKUP_KEEP;
   if (mine.length <= limit) return [];
   return mine.slice(0, mine.length - limit);
 }
 
-function backupFolder_() {
+function backupBook_() {
   var props = PropertiesService.getScriptProperties();
-  var id = String(props.getProperty('DRIVE_BACKUP_FOLDER_ID') || '').trim();
+  var id = String(props.getProperty('BACKUP_SPREADSHEET_ID') || '').trim();
   if (id) {
-    try { return DriveApp.getFolderById(id); } catch (err) { /* create a new one */ }
+    try { return SpreadsheetApp.openById(id); } catch (e) { /* deleted or inaccessible: recreate */ }
   }
-  var folder = DriveApp.createFolder(BACKUP_FOLDER_NAME);
-  props.setProperty('DRIVE_BACKUP_FOLDER_ID', folder.getId());
-  return folder;
+  var book = SpreadsheetApp.create(BACKUP_BOOK_NAME);
+  props.setProperty('BACKUP_SPREADSHEET_ID', book.getId());
+  return book;
 }
 
-function backupTrimFolder_(folder) {
-  var names = [];
-  var byName = {};
-  var it = folder.getFiles();
-  while (it.hasNext()) {
-    var file = it.next();
-    var name = String(file.getName());
-    names.push(name);
-    if (!byName[name]) byName[name] = [];
-    byName[name].push(file);
-  }
-  backupNamesToTrash_(names, BACKUP_KEEP).forEach(function (name) {
-    (byName[name] || []).forEach(function (file) { file.setTrashed(true); });
-  });
-}
-
-/** Time trigger: write the current state JSON into Drive. Does not change the sheet. */
+/** Time trigger: write the current state JSON into the backup spreadsheet. Does not change the main sheet. */
 function backupStateDaily() {
   var cur = readState_();
   var stamp = Utilities.formatDate(new Date(), REMINDER_TZ, "yyyy-MM-dd'T'HHmmss");
-  var name = backupFileName_(stamp);
   var payload = JSON.stringify({
     rev: cur.rev,
     updatedAt: cur.updatedAt,
     exportedAt: stamp,
     state: cur.state || { entries: {} }
   });
-  var folder = backupFolder_();
-  folder.createFile(name, payload, MimeType.PLAIN_TEXT);
-  backupTrimFolder_(folder);
-  var out = { ok: true, name: name };
+  var rows = [];
+  for (var i = 0; i < payload.length; i += BACKUP_CHUNK) rows.push([payload.slice(i, i + BACKUP_CHUNK)]);
+  if (!rows.length) rows.push(['{}']);
+  var book = backupBook_();
+  var sheet = book.getSheetByName(stamp) || book.insertSheet(stamp, 0);
+  sheet.clear();
+  sheet.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
+  // Drop the default empty "Sheet1" once a real backup tab exists.
+  var blank = book.getSheetByName('Sheet1');
+  if (blank && book.getSheets().length > 1) book.deleteSheet(blank);
+  var names = book.getSheets().map(function (s) { return s.getName(); });
+  backupNamesToTrash_(names, BACKUP_KEEP).forEach(function (n) {
+    var s = book.getSheetByName(n);
+    if (s && book.getSheets().length > 1) book.deleteSheet(s);
+  });
+  SpreadsheetApp.flush();
+  var out = { ok: true, tab: stamp, chars: payload.length, cells: rows.length, kept: Math.min(names.length, BACKUP_KEEP), url: book.getUrl() };
   Logger.log(JSON.stringify(out));
   return out;
 }
@@ -1059,13 +1077,11 @@ function webPushSendOne_(endpoint, vapid) {
   if (!headers) return { ok: false, status: 0, detail: 'bad_endpoint' };
   var res = UrlFetchApp.fetch(endpoint, {
     method: 'post',
-    payload: '',
-    contentType: 'application/octet-stream',
+    // No payload and no Content-Length: UrlFetchApp rejects a manual Content-Length header.
     headers: {
       Authorization: headers.Authorization,
       TTL: headers.TTL,
-      Urgency: headers.Urgency,
-      'Content-Length': '0'
+      Urgency: headers.Urgency
     },
     muteHttpExceptions: true
   });
@@ -1084,7 +1100,7 @@ function webPushBroadcast_() {
     if (!endpoint) return;
     var result;
     try { result = webPushSendOne_(endpoint, vapid); }
-    catch (err) { result = { ok: false, status: -1 }; }
+    catch (err) { result = { ok: false, status: -1, error: String((err && err.message) || err).slice(0, 120) }; }
     if (result.status === 404 || result.status === 410) return;
     keep.push(row);
     if (result.ok) ok++;

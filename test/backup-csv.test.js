@@ -8,11 +8,12 @@ const logic = require('../lib/family-logic');
 function gasBox() {
   const created = [];
   const removed = [];
-  const files = [];
   const box = {
     created,
     props: {},
-    files,
+    books: {},
+    seq: 1,
+    flushed: false,
     PropertiesService: {
       getScriptProperties() {
         return {
@@ -22,25 +23,26 @@ function gasBox() {
         };
       },
     },
-    ScriptApp: mockScriptApp(created, removed),
     Logger: { log() {} },
     Utilities: {
       formatDate() { return '2026-12-09T030000'; },
     },
-    MimeType: { PLAIN_TEXT: 'text/plain' },
-    DriveApp: {
-      getFolderById(id) {
-        if (id !== 'folder-1') throw new Error('missing');
-        return box.folder;
-      },
-      createFolder(name) {
-        box.folderName = name;
-        box.folder = makeFolder(box);
-        return box.folder;
-      },
-    },
+    UrlFetchApp: { fetch() { throw new Error('backup must not call UrlFetchApp'); } },
   };
-  box.folder = makeFolder(box);
+  box.ScriptApp = mockScriptApp(created, removed);
+  box.SpreadsheetApp = {
+    openById(id) {
+      if (!box.books[id]) throw new Error('not found');
+      return box.books[id];
+    },
+    create(name) {
+      box.createdName = name;
+      const id = 'book-' + box.seq++;
+      box.books[id] = makeBook(id);
+      return box.books[id];
+    },
+    flush() { box.flushed = true; },
+  };
   loadGas(box);
   box.readState_ = function () {
     return { rev: 4, updatedAt: '2026-12-09T00:00:00.000Z', state: { entries: { a: { amount: 10 } } } };
@@ -48,58 +50,122 @@ function gasBox() {
   return box;
 }
 
-function makeFolder(box) {
-  return {
-    getId: () => 'folder-1',
-    createFile(name, payload, mime) {
-      const file = { name, payload, mime, trashed: false, getName: () => name, setTrashed(v) { file.trashed = v; } };
-      box.files.push(file);
-      return file;
+function makeBook(id) {
+  const sheets = [makeSheet('Sheet1')];
+  const book = {
+    getId: () => id,
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/' + id,
+    getSheetByName(name) { return sheets.find((s) => s.getName() === name) || null; },
+    getSheets() { return sheets.slice(); },
+    insertSheet(name, index) {
+      const sheet = makeSheet(name);
+      sheets.splice(index, 0, sheet);
+      return sheet;
     },
-    getFiles() {
-      let i = 0;
-      const list = box.files.filter((f) => !f.trashed);
-      return { hasNext: () => i < list.length, next: () => list[i++] };
+    deleteSheet(sheet) {
+      const i = sheets.indexOf(sheet);
+      if (i !== -1) sheets.splice(i, 1);
     },
   };
+  return book;
+}
+
+function makeSheet(name) {
+  const sheet = {
+    values: [],
+    getName: () => name,
+    clear() { sheet.values = []; },
+    getRange() {
+      return {
+        setNumberFormat() { return this; },
+        setValues(rows) { sheet.values = rows.map((row) => row.slice()); },
+      };
+    },
+  };
+  return sheet;
 }
 
 describe('backup', () => {
-  it('writes a JSON snapshot and remembers the folder id', () => {
+  it('writes one tab of JSON cells and drops the default Sheet1', () => {
     const box = gasBox();
     const out = box.backupStateDaily();
-    assert.equal(out.name, 'family-income-2026-12-09T030000.json');
-    assert.equal(box.props.DRIVE_BACKUP_FOLDER_ID, 'folder-1');
-    assert.equal(box.folderName, 'Family Income Backups');
-    const body = JSON.parse(box.files[0].payload);
-    assert.equal(body.rev, 4);
-    assert.equal(body.state.entries.a.amount, 10);
-    assert.equal(box.files[0].mime, 'text/plain');
+    assert.equal(out.tab, '2026-12-09T030000');
+    assert.equal(box.createdName, 'Family Income Backups');
+    assert.equal(box.props.BACKUP_SPREADSHEET_ID, 'book-1');
+    assert.equal(box.flushed, true);
+    const book = box.books['book-1'];
+    assert.equal(book.getSheetByName('Sheet1'), null);
+    const tab = book.getSheetByName('2026-12-09T030000');
+    const joined = tab.values.map((row) => row[0]).join('');
+    assert.equal(JSON.parse(joined).state.entries.a.amount, 10);
+    assert.equal(out.cells, 1);
   });
 
-  it('keeps the newest 60 backup names', () => {
+  it('splits a long snapshot into 40000-character cells down column A', () => {
+    const box = gasBox();
+    const note = 'x'.repeat(90000);
+    box.readState_ = () => ({ rev: 1, updatedAt: 't', state: { entries: { a: { note } } } });
+    const out = box.backupStateDaily();
+    const tab = box.books[box.props.BACKUP_SPREADSHEET_ID].getSheetByName(out.tab);
+    assert.equal(tab.values[0][0].length, 40000);
+    assert.ok(tab.values.length >= 3);
+    const joined = tab.values.map((row) => row[0]).join('');
+    assert.equal(JSON.parse(joined).state.entries.a.note, note);
+  });
+
+  it('reuses the stored spreadsheet and deletes only the oldest backup tabs', () => {
+    const box = gasBox();
+    const book = makeBook('book-kept');
+    book.deleteSheet(book.getSheetByName('Sheet1'));
+    for (let i = 1; i <= 60; i++) {
+      book.insertSheet('2026-01-' + String(i).padStart(2, '0') + 'T030000', book.getSheets().length);
+    }
+    book.insertSheet('Notes', book.getSheets().length);
+    box.books['book-kept'] = book;
+    box.props.BACKUP_SPREADSHEET_ID = 'book-kept';
+    box.backupStateDaily();
+    assert.equal(box.props.BACKUP_SPREADSHEET_ID, 'book-kept');
+    assert.equal(box.createdName, undefined);
+    const names = book.getSheets().map((s) => s.getName());
+    assert.equal(names.includes('2026-01-01T030000'), false);
+    assert.equal(names.includes('2026-01-02T030000'), true);
+    assert.equal(names.includes('Notes'), true);
+    assert.equal(names.includes('2026-12-09T030000'), true);
+    assert.equal(names.filter((n) => /^\d{4}-\d{2}-\d{2}T\d{6}$/.test(n)).length, 60);
+  });
+
+  it('keeps the newest 60 backup tab names', () => {
     const box = gasBox();
     const names = [];
     for (let i = 1; i <= 62; i++) {
       const day = String(i).padStart(2, '0');
-      names.push('family-income-2026-01-' + day + 'T030000.json');
+      names.push('2026-01-' + day + 'T030000');
     }
-    names.push('notes.txt');
+    names.push('Notes');
     const trash = Array.from(box.backupNamesToTrash_(names, 60));
     assert.deepEqual(trash, [
-      'family-income-2026-01-01T030000.json',
-      'family-income-2026-01-02T030000.json',
+      '2026-01-01T030000',
+      '2026-01-02T030000',
     ]);
   });
 
-  it('installs a 3:00 Vancouver trigger without a hard-coded folder', () => {
+  it('creates a new spreadsheet when the stored id cannot be opened', () => {
+    const box = gasBox();
+    box.props.BACKUP_SPREADSHEET_ID = 'gone';
+    const out = box.backupStateDaily();
+    assert.equal(box.props.BACKUP_SPREADSHEET_ID, 'book-1');
+    assert.equal(out.tab, '2026-12-09T030000');
+  });
+
+  it('installs a 3:00 Vancouver trigger without a hard-coded spreadsheet id', () => {
     const box = gasBox();
     const msg = box.installBackupTrigger();
     assert.match(msg, /03:00/);
+    assert.match(msg, /Family Income Backups/);
     assert.equal(box.created[0].handler, 'backupStateDaily');
     assert.equal(box.created[0].spec.hour, 3);
     assert.equal(box.created[0].spec.tz, 'America/Vancouver');
-    assert.equal(box.props.DRIVE_BACKUP_FOLDER_ID, undefined);
+    assert.equal(box.props.BACKUP_SPREADSHEET_ID, undefined);
   });
 });
 

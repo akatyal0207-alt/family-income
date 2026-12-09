@@ -92,4 +92,16 @@ describe('web push', () => {
     assert.equal(b.vapidConfig_(), null);
     assert.equal(b.pushConfig_().error, 'no_vapid');
   });
+
+  it('sends a payload-less push without Content-Length, which UrlFetchApp rejects', () => {
+    const b = box();
+    b.webPushAuthorization_ = () => ({ Authorization: 'vapid t=x,k=y', TTL: '86400', Urgency: 'normal' });
+    const res = b.webPushSendOne_('https://fcm.googleapis.com/fcm/send/abc', {});
+    assert.equal(res.status, 200);
+    const opts = b.fetches[0].opts;
+    assert.equal(opts.payload, undefined);
+    assert.equal(opts.contentType, undefined);
+    assert.equal(opts.headers['Content-Length'], undefined);
+    assert.equal(opts.headers.Authorization, 'vapid t=x,k=y');
+  });
 });

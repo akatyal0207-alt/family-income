@@ -11,9 +11,9 @@ The GitHub repo is public. Do not paste the ntfy topic, sync key, Gemini key, VA
 - `https://www.googleapis.com/auth/spreadsheets` (already used)
 - `https://www.googleapis.com/auth/script.external_request` (already used)
 - `https://www.googleapis.com/auth/script.scriptapp` (already used)
-- `https://www.googleapis.com/auth/drive.file` (**new** — daily backup folder and files the script itself creates)
+- `https://www.googleapis.com/auth/drive.file` (left in the manifest; the backup does not call the Drive API). Do not add `https://www.googleapis.com/auth/drive`.
 
-The first time you run `installReminderTriggers` or `backupStateDaily` after pasting, Google will ask you to allow Drive file access. `drive.file` does not grant access to the rest of your Drive.
+Backups use only the spreadsheets scope. The Drive API is disabled on the hidden default Cloud project, so Drive REST returns 403. `SpreadsheetApp.create` makes a spreadsheet named **Family Income Backups** in My Drive. Each run adds one tab named `YYYY-MM-DDTHHmmss`. The JSON is split into 40,000-character cells down column A. The newest 60 tabs are kept. To restore, join column A of a tab from top to bottom and `JSON.parse` it. The spreadsheet id is stored in Script Property `BACKUP_SPREADSHEET_ID`.
 
 Web Push does not add a scope. Signing is done inside the script.
 
@@ -30,7 +30,7 @@ Set these under Project Settings > Script properties. Leave any you already have
 | `VAPID_PUBLIC_KEY` | Web push | From `node scripts/generate-vapid-keys.js`. |
 | `VAPID_PRIVATE_KEY` | Web push | Same command. Never commit it. |
 | `VAPID_SUBJECT` | Web push | `mailto:you@example.com` (a real contact address). |
-| `DRIVE_BACKUP_FOLDER_ID` | Backup | Written by the script the first time it creates `Family Income Backups`. Do not invent one. |
+| `BACKUP_SPREADSHEET_ID` | Backup | Written by the script the first time it creates the Family Income Backups spreadsheet. Do not invent one. |
 
 Generate VAPID keys on your computer (not in the repo):
 
