@@ -881,6 +881,7 @@
     <!-- ===================================================================== -->
     <!-- APPLICATION LOGIC                                                     -->
     <!-- ===================================================================== -->
+    <script src="lib/family-logic.js"></script>
     <script>
         (function () {
             'use strict';
@@ -1159,6 +1160,12 @@
                 const resolvedNote = typeof note === 'string'
                     ? note
                     : (existing && typeof existing.note === 'string' ? existing.note : '');
+                const hourly = Boolean(isHourly);
+                const parsedHours = parseFloat(hours);
+                // Optional ride hours (Uber/Lyft) are stored even when the stream is not hourly-rate.
+                const storeHours = hourly
+                    ? Math.max(0, Number.isFinite(parsedHours) ? parsedHours : 0)
+                    : (Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : undefined);
                 appState.entries[key] = {
                     key,
                     date,
@@ -1166,9 +1173,9 @@
                     stream,
                     amount: cleanAmount,
                     logged: true,
-                    isHourly: Boolean(isHourly),
-                    hours: isHourly ? Math.max(0, parseFloat(hours) || 0) : undefined,
-                    rate: isHourly ? Math.max(0.01, parseFloat(rate) || 26) : undefined,
+                    isHourly: hourly,
+                    hours: storeHours,
+                    rate: hourly ? Math.max(0.01, parseFloat(rate) || 26) : undefined,
                     note: resolvedNote,
                     updatedAt: new Date().toISOString()
                 };
@@ -3203,9 +3210,44 @@
                     const dayItems = p.items.map((it, idx) => ({ it, idx })).filter(x => x.it.date === dateISO);
                     const rows = dayItems.map(({ it, idx }) => {
                         const { ex, has } = vaExistingInfo(it);
+                        if (it.op === 'delete') {
+                            const prev = it.previous || {};
+                            const prevAmt = Number(prev.amount != null ? prev.amount : (ex && ex.amount)) || 0;
+                            netChange -= prevAmt;
+                            const prevDetail = typeof prev.hours === 'number' && prev.hours > 0
+                                ? `${formatMoney(prevAmt)} (${vaFmtNum(prev.hours)} hrs)`
+                                : formatMoney(prevAmt);
+                            return `
+                            <div class="flex items-start justify-between gap-3 py-2.5 px-3 rounded-xl bg-rose-50 border border-rose-400" data-va-item="${idx}">
+                                <div class="min-w-0 space-y-1">
+                                    <div class="flex items-center gap-1.5 flex-wrap"><span class="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold">Delete</span>${vaMemberBadge(it.member)}<span class="text-xs font-extrabold text-slate-900">${escapeHTML(it.stream)}</span></div>
+                                    <p class="text-xs font-semibold text-rose-800">Will remove ${escapeHTML(prevDetail)}. Nothing is deleted until you confirm.</p>
+                                </div>
+                                <span class="text-sm font-extrabold text-rose-700 shrink-0">−${formatMoney(prevAmt)}</span>
+                            </div>`;
+                        }
                         const fin = vaFinalValues(it);
+                        const prevAmt = it.op === 'update'
+                            ? (Number((it.previous && it.previous.amount) != null ? it.previous.amount : (has ? ex.amount : 0)) || 0)
+                            : (has ? (Number(ex.amount) || 0) : 0);
                         newTotal += fin.amount;
-                        netChange += fin.amount - (has ? (Number(ex.amount) || 0) : 0);
+                        netChange += fin.amount - prevAmt;
+                        if (it.op === 'update') {
+                            const prev = it.previous || {};
+                            const detail = it.notesHoursOnly
+                                ? `Hours ${vaFmtNum(prev.hours || 0)} → ${vaFmtNum(it.hours)} · amount stays ${formatMoney(it.amount)}`
+                                : (it.isHourly
+                                    ? `${vaFmtNum(prev.hours || 0)} hrs → ${vaFmtNum(fin.hours)} hrs · ${formatMoney(prevAmt)} → ${formatMoney(fin.amount)}`
+                                    : `${formatMoney(prevAmt)} → ${formatMoney(fin.amount)}`);
+                            return `
+                            <div class="flex items-start justify-between gap-3 py-2.5 px-3 rounded-xl bg-amber-50 border border-amber-400" data-va-item="${idx}">
+                                <div class="min-w-0 space-y-1">
+                                    <div class="flex items-center gap-1.5 flex-wrap"><span class="px-1.5 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-extrabold">Change</span>${vaMemberBadge(it.member)}<span class="text-xs font-extrabold text-slate-900">${escapeHTML(it.stream)}</span></div>
+                                    <p class="text-xs font-semibold text-amber-950">${escapeHTML(detail)}</p>
+                                </div>
+                                <span class="text-sm font-extrabold text-amber-800 shrink-0">${formatMoney(fin.amount)}</span>
+                            </div>`;
+                        }
                         if (has) {
                             const exText = typeof ex.hours === 'number' && ex.hours > 0
                                 ? `${formatMoney(ex.amount)} (${vaFmtNum(ex.hours)} hrs × ${formatMoney(ex.rate)}/hr)`
@@ -3252,13 +3294,23 @@
                     </div>` : '';
                 const notesHTML = p.notes.length ? `<div class="space-y-0.5">${p.notes.map(n => `<p class="text-[11px] text-slate-500">ℹ️ ${escapeHTML(n)}</p>`).join('')}</div>` : '';
                 const canSave = p.items.length > 0;
+                const hasDelete = p.items.some(it => it.op === 'delete');
+                const hasUpdate = p.items.some(it => it.op === 'update');
+                const isEdit = hasDelete || hasUpdate;
+                const cardTone = hasDelete && !hasUpdate && p.items.every(it => it.op === 'delete')
+                    ? 'border-rose-500 bg-rose-50/50'
+                    : (isEdit ? 'border-amber-500 bg-amber-50/40' : 'border-emerald-500 bg-emerald-50/50');
+                const cardTitle = isEdit ? 'Confirm changes before saving' : 'Confirm Calculation Before Saving';
+                const confirmLabel = isEdit ? 'Confirm changes' : 'Confirm &amp; Save Now';
+                const totalLabel = isEdit ? 'Net change if you confirm' : 'Grand Total of New Entries';
+                const totalShown = isEdit ? netChange : newTotal;
 
                 out.innerHTML = `
-                    <div id="vaPreviewCard" class="rounded-2xl border-2 border-emerald-500 bg-emerald-50/50 p-4 space-y-3">
+                    <div id="vaPreviewCard" class="rounded-2xl border-2 ${cardTone} p-4 space-y-3">
                         <div class="flex items-start gap-2.5">
-                            <span class="w-8 h-8 rounded-xl bg-emerald-600 text-white font-extrabold text-sm flex items-center justify-center shrink-0">✓</span>
+                            <span class="w-8 h-8 rounded-xl ${hasDelete && !hasUpdate ? 'bg-rose-600 text-white' : isEdit ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'} font-extrabold text-sm flex items-center justify-center shrink-0">${isEdit ? '!' : '✓'}</span>
                             <div class="min-w-0">
-                                <h3 class="text-sm font-extrabold text-slate-900">Confirm Calculation Before Saving</h3>
+                                <h3 class="text-sm font-extrabold text-slate-900">${cardTitle}</h3>
                                 <p class="text-[11px] text-slate-500 break-words">You said: “${escapeHTML(p.text)}”</p>
                             </div>
                         </div>
@@ -3269,21 +3321,21 @@
                         ${canSave ? `
                         <div class="rounded-xl bg-slate-900 text-white p-3.5 space-y-1">
                             <div class="flex items-center justify-between gap-2">
-                                <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Grand Total of New Entries</span>
-                                <span id="vaPreviewGrandTotal" class="text-xl font-extrabold text-emerald-400">${formatMoney(newTotal)}</span>
+                                <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">${totalLabel}</span>
+                                <span id="vaPreviewGrandTotal" class="text-xl font-extrabold ${totalShown < 0 ? 'text-rose-300' : 'text-emerald-400'}">${totalShown < 0 ? '−' : ''}${formatMoney(Math.abs(totalShown))}</span>
                             </div>
                             <div class="flex items-center justify-between gap-2 text-[11px] text-slate-300">
-                                <span>${p.items.length} entr${p.items.length === 1 ? 'y' : 'ies'} • change to saved totals</span>
+                                <span>${p.items.length} change${p.items.length === 1 ? '' : 's'} • nothing saved yet</span>
                                 <span id="vaPreviewNetChange" class="font-extrabold">${netChange >= 0 ? '+' : '−'}${formatMoney(Math.abs(netChange))}</span>
                             </div>
                         </div>` : ''}
                         <div class="flex flex-wrap gap-2">
                             ${canSave ? `<button type="button" id="vaConfirmBtn" data-action="va-confirm"
-                                class="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shadow-sm">Confirm &amp; Save Now</button>` : ''}
+                                class="flex-1 sm:flex-none px-5 py-3 rounded-xl ${hasDelete && !hasUpdate ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'} text-white text-sm font-extrabold shadow-sm">${confirmLabel}</button>` : ''}
                             <button type="button" id="vaCancelBtn" data-action="va-cancel"
                                 class="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-sm font-extrabold">${canSave ? 'Cancel' : 'Close'}</button>
                         </div>
-                        <p class="text-[10px] text-slate-500">Nothing has been saved yet. Only “Confirm &amp; Save Now” writes to your data.</p>
+                        <p class="text-[10px] text-slate-500">Nothing has been saved yet. Only “${confirmLabel}” writes to your data. Deletions are shown in red and changes in amber.</p>
                     </div>`;
             }
 
@@ -3392,6 +3444,20 @@
                     return;
                 }
                 vaStopListening();
+                if (window.FamilyLogic && typeof FamilyLogic.parseMutation === 'function') {
+                    const mutation = FamilyLogic.parseMutation(text, {
+                        todayISO: getTodayISO(),
+                        selectedISO: appState.selectedDate || getTodayISO(),
+                        entries: appState.entries,
+                        rates: appState.rates
+                    });
+                    if (mutation) {
+                        vaState.pending = mutation;
+                        vaRenderPreview();
+                        document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                }
                 const norm = vaNormalize(text);
                 if (vaIsQuestion(norm)) {
                     vaState.pending = null;
@@ -3448,36 +3514,52 @@
                 if (!p || !p.items.length) return;
                 let total = 0;
                 const savedDates = new Set();
+                let nDel = 0;
+                let nUp = 0;
+                let nAdd = 0;
                 p.items.forEach(it => {
+                    if (it.op === 'delete') {
+                        delete appState.entries[makeCanonicalKey(it.date, it.member, it.stream)];
+                        savedDates.add(it.date);
+                        nDel++;
+                        return;
+                    }
                     const { ex } = vaExistingInfo(it);
                     const fin = vaFinalValues(it);
                     if (it.isHourly) appState.rates[it.member] = it.rate;
+                    const hoursToStore = it.isHourly ? fin.hours : (Number(it.keepHours) > 0 ? it.keepHours : fin.hours);
                     upsertCanonicalLog({
                         date: it.date,
                         member: it.member,
                         stream: it.stream,
                         amount: fin.amount,
-                        hours: fin.hours,
+                        hours: hoursToStore,
                         rate: fin.rate,
                         isHourly: it.isHourly,
                         note: ex ? undefined : 'Added via Voice & Smart Assistant'
                     });
                     total += fin.amount;
                     savedDates.add(it.date);
+                    if (it.op === 'update') nUp++;
+                    else nAdd++;
                 });
                 saveToStorage(true);
                 prefillInputsForDate(appState.selectedDate);
                 renderAll();
-                const count = p.items.length;
                 vaState.pending = null;
                 const dateList = [...savedDates].sort();
                 const jumpBtns = dateList.filter(d => d !== appState.selectedDate).map(d =>
                     `<button type="button" data-action="set-date" data-date="${d}" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold">View ${escapeHTML(parseLocalDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }))} →</button>`
                 ).join(' ');
-                vaShowMessage(`<p class="font-extrabold">✅ Saved ${count} entr${count === 1 ? 'y' : 'ies'} • ${formatMoney(total)} on ${dateList.map(d => escapeHTML(formatDisplayDate(d))).join(', ')}</p>${jumpBtns ? `<div class="flex flex-wrap gap-1.5">${jumpBtns}</div>` : ''}`, 'ok');
+                const bits = [];
+                if (nAdd) bits.push(`saved ${nAdd}`);
+                if (nUp) bits.push(`changed ${nUp}`);
+                if (nDel) bits.push(`deleted ${nDel}`);
+                const summary = bits.join(', ') || 'updated';
+                vaShowMessage(`<p class="font-extrabold">✅ ${escapeHTML(summary)} • ${formatMoney(total)} on ${dateList.map(d => escapeHTML(formatDisplayDate(d))).join(', ')}</p>${jumpBtns ? `<div class="flex flex-wrap gap-1.5">${jumpBtns}</div>` : ''}`, 'ok');
                 const input = document.getElementById('vaInput');
                 if (input) input.value = '';
-                showToast(`Assistant saved ${count} entr${count === 1 ? 'y' : 'ies'} • ${formatMoney(total)} ✓`);
+                showToast(`Assistant ${summary} ✓`);
             }
 
             // ---------------- Speech (Web Speech API) ----------------
@@ -3802,12 +3884,81 @@
                 vaApplyAiResult(result.data, '');
             }
 
+            function vaMutationContext() {
+                return {
+                    todayISO: getTodayISO(),
+                    selectedISO: appState.selectedDate || getTodayISO(),
+                    entries: appState.entries,
+                    rates: appState.rates
+                };
+            }
+
+            // Gemini edit/delete ops -> the same confirm card as typed commands. Nothing is saved here.
+            function vaMapAiOps(res, defaultISO) {
+                const result = { kind: 'mutate', text: String((res && res.transcript) || '').trim(), items: [], errors: [], notes: [], ai: true };
+                const list = Array.isArray(res && res.ops) ? res.ops : [];
+                list.forEach(op => {
+                    if (!op || (op.op !== 'delete' && op.op !== 'update')) return;
+                    const date = vaIsValidISO(op.date) ? op.date : defaultISO;
+                    const ex = getCanonicalEntry(date, op.member, op.stream);
+                    const has = Boolean(ex) && ((Number(ex.amount) || 0) > 0 || (Number(ex.hours) || 0) > 0);
+                    if (!has) {
+                        result.errors.push(op.op === 'delete'
+                            ? `No saved ${op.member} • ${op.stream} on ${date} to delete.`
+                            : `No saved ${op.member} • ${op.stream} on ${date} to change. Nothing was saved.`);
+                        return;
+                    }
+                    if (op.op === 'delete') {
+                        result.items.push({
+                            op: 'delete', date, dateLabel: 'what you said', member: op.member, stream: op.stream,
+                            isHourly: Boolean(ex.isHourly),
+                            previous: { amount: Number(ex.amount) || 0, hours: ex.hours, rate: ex.rate },
+                            amount: 0, mode: 'replace'
+                        });
+                        return;
+                    }
+                    const mapped = vaMapAiEntries({ entries: [Object.assign({}, op, { date })], notes: '', dropped: [] }, defaultISO);
+                    if (!mapped.items.length) { mapped.errors.forEach(e => result.errors.push(e)); return; }
+                    const it = mapped.items[0];
+                    it.op = 'update';
+                    it.previous = { amount: Number(ex.amount) || 0, hours: ex.hours, rate: ex.rate, isHourly: Boolean(ex.isHourly) };
+                    if (!it.isHourly && Number(ex.hours) > 0) it.keepHours = Number(ex.hours);
+                    result.items.push(it);
+                });
+                (Array.isArray(res && res.dropped) ? res.dropped : []).forEach(d => result.errors.push(String(d)));
+                if (res && typeof res.notes === 'string' && res.notes.trim()) result.notes.push(res.notes.trim());
+                if (!result.items.length && !result.errors.length) result.errors.push('No changes to confirm.');
+                return result;
+            }
+
             // Show a successful voiceParse reply. Nothing is saved here — the Confirm screen does that.
             function vaApplyAiResult(data, fallbackText) {
                 const input = document.getElementById('vaInput');
-                const transcript = String(data.transcript || fallbackText || '').trim();
+                const transcript = String((data && data.transcript) || fallbackText || '').trim();
                 if (input && transcript) input.value = transcript;
+                if (transcript && window.FamilyLogic && typeof FamilyLogic.parseMutation === 'function') {
+                    const mutation = FamilyLogic.parseMutation(transcript, vaMutationContext());
+                    if (mutation) {
+                        vaSetMicStatus('Got it — check the changes below, then tap Confirm. Nothing is saved yet.', 'info');
+                        vaState.pending = mutation;
+                        vaRenderPreview();
+                        document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                }
+                if (data && data.intent === 'question') {
+                    vaSetMicStatus(transcript ? ('Heard: “' + transcript + '” — checking it…') : 'Checking that question…', 'info');
+                    vaRun({ skipAi: true });
+                    return;
+                }
                 const defaultISO = appState.selectedDate || getTodayISO();
+                if (data && Array.isArray(data.ops) && data.ops.length) {
+                    vaSetMicStatus('Got it — check the changes below, then tap Confirm. Nothing is saved yet.', 'info');
+                    vaState.pending = vaMapAiOps(data, defaultISO);
+                    vaRenderPreview();
+                    document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    return;
+                }
                 const mapped = vaMapAiEntries(data, defaultISO);
                 if (!mapped.text) mapped.text = transcript;
                 if (mapped.items.length || (mapped.errors.length && !transcript)) {

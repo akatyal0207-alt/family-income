@@ -16,7 +16,10 @@
  *        or { ok:false, error:'conflict', rev }        (client re-pulls, merges, retries)
  *   POST { action:'history', key }                     -> { ok, revisions:[{rev, updatedAt, device, entries}] }
  *   POST { action:'voiceParse', key, audio?, mimeType?, text?, today, defaultDate? }
- *        -> { ok, transcript, entries:[{member,stream,hours,amount,date}], notes, dropped, model }
+ *        -> { ok, transcript, entries:[{member,stream,hours,amount,date}], ops, intent, notes, dropped, model }
+ *        entries is still only NEW logs (same as before). ops holds edit/delete instructions
+ *        ({op:'update'|'delete', member, stream, hours, amount, date}) and intent is
+ *        log|update|delete|question|mixed. Older apps ignore ops and intent.
  *        or { ok:false, error:'no_api_key' | 'empty_input' | 'bad_audio' | 'gemini_error' | ... }
  *        Needs Script Property GEMINI_API_KEY (Project Settings > Script properties). It never
  *        leaves this script. Nothing is saved to the sheet by voiceParse; it only parses.
@@ -298,6 +301,11 @@ function voiceBuildSystemPrompt_(today, defaultDate) {
   lines.push('You are the data-entry parser for a family income tracker. The user speaks (or types) in English, Hindi, or Hinglish (Hindi/English mixed, sometimes Indian-accented). Hindi may be in Devanagari or Roman letters.');
   lines.push('Step 1: transcribe exactly what was said into "transcript" (use Roman letters / Hinglish for Hindi words; keep numbers as digits). If the input is typed text, copy it into "transcript".');
   lines.push('Step 2: extract every income entry the user wants to LOG into "entries". Only extract entries the user clearly stated. If they only ask a question (e.g. "is mahine kitna bana?") or say nothing usable, return entries as an empty array.');
+  lines.push('Step 3 — edits, deletes, and questions (never save anything yourself; you only describe the request):');
+  lines.push('- DELETE / REMOVE ("delete Neha\'s BC Liquor yesterday", "hata do", "remove Aditya Uber yesterday"): set intent to "delete". Add one op per entry with op "delete", hours null, amount null. Do not also put them in entries. If they say "BC Liquor" without saying shift vs paycheque, output TWO delete ops: one for "' + BCL_SHIFT + '" and one for "' + BCL_BIWEEKLY + '".');
+  lines.push('- CHANGE / SET ("change Aditya Uber to 80", "badal do", "set Neha BC Liquor to 5 hours"): set intent to "update". Add ops with op "update" and the new hours or amount. Do not also put them in entries. "to 80" on Uber, Lyft, or any non-hourly stream is dollars. A number plus hours/ghante on BC Liquor is hours, with amount null.');
+  lines.push('- QUESTION ("how much did Aditya make this week?", "is mahine Uber se kitna bana?"): set intent to "question". entries and ops must both be empty. The app computes the answer from saved data. Do not invent entries.');
+  lines.push('- Otherwise set intent to "log" and ops to an empty array. New income stays in entries exactly as before.');
   lines.push('');
   lines.push('Family members and the ONLY valid streams for each (copy stream names exactly, character for character):');
   VOICE_MEMBERS.forEach(function (m) {
@@ -347,9 +355,26 @@ function voiceResponseSchema_() {
           required: ['member', 'stream', 'hours', 'amount', 'date']
         }
       },
-      notes: { type: 'STRING' }
+      notes: { type: 'STRING' },
+      intent: { type: 'STRING', enum: ['log', 'update', 'delete', 'question', 'mixed'], description: 'log = new entries, update = change existing, delete = remove, question = answer only, mixed = more than one.' },
+      ops: {
+        type: 'ARRAY',
+        description: 'Edits and deletions. Empty when intent is log or question.',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            op: { type: 'STRING', enum: ['update', 'delete'] },
+            member: { type: 'STRING', enum: voiceMemberNames_() },
+            stream: { type: 'STRING', description: 'Exact stream name valid for that member.' },
+            hours: { type: 'NUMBER', nullable: true },
+            amount: { type: 'NUMBER', nullable: true },
+            date: { type: 'STRING', description: 'YYYY-MM-DD' }
+          },
+          required: ['op', 'member', 'stream', 'hours', 'amount', 'date']
+        }
+      }
     },
-    required: ['transcript', 'entries', 'notes']
+    required: ['transcript', 'entries', 'notes', 'intent', 'ops']
   };
 }
 
@@ -381,7 +406,7 @@ function voiceNormKey_(s) {
 }
 
 /** Map whatever stream text Gemini returned to one of the member's exact stream names (or ''). */
-function voiceResolveStream_(member, rawStream, hours) {
+function voiceResolveStream_(member, rawStream, hours, op) {
   var m = voiceMember_(member);
   if (!m) return '';
   var raw = String(rawStream || '');
@@ -389,7 +414,10 @@ function voiceResolveStream_(member, rawStream, hours) {
   var key = voiceNormKey_(raw);
   for (var i = 0; i < m.streams.length; i++) if (voiceNormKey_(m.streams[i]) === key) return m.streams[i];
   var hasBcl = m.streams.indexOf(BCL_SHIFT) !== -1;
-  if (hasBcl && /^(bc liquor|bcl|liquor|bc)( daily)?( shift)?( hours?)?$/.test(key)) return hours !== null && hours !== undefined ? BCL_SHIFT : '';
+  if (hasBcl && /^(bc liquor|bcl|liquor|bc)( daily)?( shift)?( hours?)?$/.test(key)) {
+    if (op === 'delete') return '*bcl-both*';
+    return hours !== null && hours !== undefined ? BCL_SHIFT : '';
+  }
   if (hasBcl && /bi ?weekly|paycheque|paycheck/.test(key) && /liquor|bcl|bc/.test(key)) return BCL_BIWEEKLY;
   if (key === 'monthly income' && m.streams.indexOf('Monthly Salary') !== -1) return 'Monthly Salary';
   if (key === 'monthly salary' && m.streams.indexOf('Monthly Income') !== -1) return 'Monthly Income';
@@ -406,10 +434,12 @@ function voiceNumOrNull_(v) {
 
 /** Validates/normalizes Gemini's parsed JSON. Pure function: never trusts the model. */
 function voiceSanitize_(parsed, defaultDate) {
-  var out = { transcript: '', entries: [], notes: '', dropped: [] };
+  var out = { transcript: '', entries: [], ops: [], intent: 'log', notes: '', dropped: [] };
   if (!parsed || typeof parsed !== 'object') return out;
   out.transcript = String(parsed.transcript || '').trim().slice(0, 1000);
   out.notes = String(parsed.notes || '').trim().slice(0, 500);
+  var intents = ['log', 'update', 'delete', 'question', 'mixed'];
+  out.intent = intents.indexOf(String(parsed.intent || '')) === -1 ? 'log' : String(parsed.intent);
   var list = Array.isArray(parsed.entries) ? parsed.entries : [];
   list.forEach(function (e) {
     if (!e || typeof e !== 'object') return;
@@ -441,6 +471,52 @@ function voiceSanitize_(parsed, defaultDate) {
     }
     out.entries.push({ member: member, stream: stream, hours: hours === null ? null : voiceRound2_(hours), amount: amount, date: date });
   });
+  var opsIn = Array.isArray(parsed.ops) ? parsed.ops : [];
+  opsIn.forEach(function (e) {
+    if (!e || typeof e !== 'object') return;
+    var op = String(e.op || '').toLowerCase();
+    if (op !== 'update' && op !== 'delete') { out.dropped.push('Ignored op "' + op.slice(0, 20) + '"'); return; }
+    var member = String(e.member || '').trim();
+    if (!voiceMember_(member)) { out.dropped.push('Unknown family member "' + member.slice(0, 40) + '"'); return; }
+    var hours = voiceNumOrNull_(e.hours);
+    var amount = voiceNumOrNull_(e.amount);
+    var stream = voiceResolveStream_(member, e.stream, hours, op);
+    var date = voiceIsoOk_(e.date) ? e.date : defaultDate;
+    var streams = stream === '*bcl-both*' ? [BCL_SHIFT, BCL_BIWEEKLY] : [stream];
+    if (!stream) { out.dropped.push(member + ' has no stream "' + String(e.stream || '').slice(0, 40) + '"'); return; }
+    streams.forEach(function (one) {
+      var opHours = hours;
+      var opAmount = amount;
+      if (op === 'delete') {
+        opHours = null;
+        opAmount = null;
+      } else if (one === BCL_SHIFT) {
+        if (opHours === null) {
+          if (opAmount === null || opAmount <= 0) { out.dropped.push(member + ' • BC Liquor shift: no hours to change to'); return; }
+        } else if (opHours < 0 || opHours > 24) {
+          out.dropped.push(member + ' • BC Liquor shift: ' + opHours + ' hours looks wrong'); return;
+        }
+        if (opHours !== null) opAmount = null;
+      } else {
+        opHours = null;
+        if (opAmount === null || !(opAmount > 0)) { out.dropped.push(member + ' • ' + one + ': no amount to change to'); return; }
+        if (opAmount > 1000000) { out.dropped.push(member + ' • ' + one + ': amount looks wrong'); return; }
+        opAmount = voiceRound2_(opAmount);
+      }
+      for (var k = out.ops.length - 1; k >= 0; k--) {
+        var x = out.ops[k];
+        if (x.op === op && x.member === member && x.stream === one && x.date === date) out.ops.splice(k, 1);
+      }
+      out.ops.push({ op: op, member: member, stream: one, hours: opHours === null ? null : voiceRound2_(opHours), amount: opAmount, date: date });
+    });
+  });
+  if (out.ops.length) {
+    out.entries = out.entries.filter(function (en) {
+      return !out.ops.some(function (op) {
+        return (op.op === 'update' || op.op === 'delete') && op.member === en.member && op.stream === en.stream && op.date === en.date;
+      });
+    });
+  }
   return out;
 }
 
@@ -519,7 +595,7 @@ function voiceParse_(body) {
     var parsed = voiceExtractJson_(resp);
     if (!parsed) continue;
     var clean = voiceSanitize_(parsed, defaultDate);
-    return { ok: true, transcript: clean.transcript, entries: clean.entries, notes: clean.notes, dropped: clean.dropped, model: models[i] };
+    return { ok: true, transcript: clean.transcript, entries: clean.entries, ops: clean.ops, intent: clean.intent, notes: clean.notes, dropped: clean.dropped, model: models[i] };
   }
   return { ok: false, error: 'gemini_error', status: lastStatus, detail: lastDetail };
 }
