@@ -986,8 +986,8 @@
                 <p id="vaListenHint" class="text-xs text-slate-500 text-center">Speak English, Hindi, or Hinglish. Tap Stop when you are done.</p>
             </div>
             <div class="grid grid-cols-2 gap-2">
-                <button type="button" data-action="va-mic" class="px-4 py-3 rounded-xl bg-slate-900 text-white text-sm font-extrabold">Stop</button>
-                <button type="button" data-action="va-listen-cancel" class="px-4 py-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-extrabold">Cancel</button>
+                <button type="button" id="vaStopBtn" data-action="va-mic" class="px-4 py-3 rounded-xl bg-slate-900 text-white text-sm font-extrabold">Stop</button>
+                <button type="button" id="vaCancelBtn" data-action="va-listen-cancel" class="px-4 py-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-extrabold">Cancel</button>
             </div>
         </div>
     </div>
@@ -3947,41 +3947,133 @@
                 vaSyncListenPanel();
             }
 
-            function vaStopListening() {
-                if (vaState.recording) { vaStopRecording(); return; }
-                if (vaState.recognition && vaState.listening) {
-                    try { vaState.recognition.stop(); } catch (e) {}
-                }
+            function vaClearSpeechTimers() {
+                clearTimeout(vaState.speechStopTimer);
+                clearTimeout(vaState.speechMaxTimer);
+                vaState.speechStopTimer = null;
+                vaState.speechMaxTimer = null;
             }
 
-            // Stop everything and throw the audio away (Clear button).
-            function vaAbortVoice() {
-                vaState.aiSeq++;
-                vaState.thinking = false;
-                if (vaState.recording) { vaState.recDiscard = true; vaStopRecording(); }
-                if (vaState.recognition && vaState.listening) { try { vaState.recognition.stop(); } catch (e) {} }
+            function vaCloseListenSheet() {
+                vaState.listening = false;
+                vaState.recording = false;
                 vaUpdateMicBtn();
             }
 
+            // Put the transcript in the box, close the sheet, and run Check / Ask once.
+            // Idempotent: onend and the 1.5s abort fallback must not both process.
+            function vaFinishWebSpeech(mode) {
+                if (vaState.speechDone) return;
+                vaState.speechDone = true;
+                vaState.speechStopping = false;
+                vaClearSpeechTimers();
+                const rec = vaState.recognition;
+                vaState.recognition = null;
+                if (rec) {
+                    try { rec.onend = null; rec.onerror = null; rec.onresult = null; } catch (e) {}
+                }
+                vaCloseListenSheet();
+                const input = document.getElementById('vaInput');
+                const text = ((input && input.value) || vaState.speechLive || '').replace(/\s+/g, ' ').trim();
+                vaState.speechLive = '';
+                if (mode === 'cancel') {
+                    if (input) input.value = '';
+                    vaSetMicStatus('Cancelled — nothing was saved.', 'info');
+                    return;
+                }
+                if (mode === 'silent') {
+                    const el = document.getElementById('vaMicStatus');
+                    if (el && /Listening/.test(el.textContent)) vaSetMicStatus('', 'info');
+                    return;
+                }
+                if (!text) {
+                    if (input) input.value = '';
+                    vaSetMicStatus('Didn\'t catch that — tap the mic and try again.', 'error');
+                    return;
+                }
+                if (input) input.value = text;
+                vaSetMicStatus('', 'info');
+                vaRun();
+            }
+
+            function vaRequestWebSpeechStop() {
+                if (vaState.speechDone || vaState.speechStopping || !vaState.recognition) return;
+                vaState.speechStopping = true;
+                vaState.listening = false;
+                vaUpdateMicBtn();
+                const live = document.getElementById('vaMicStatus');
+                if (live && /Listening/.test(live.textContent)) vaSetMicStatus('', 'info');
+                const rec = vaState.recognition;
+                clearTimeout(vaState.speechStopTimer);
+                vaState.speechStopTimer = setTimeout(() => {
+                    const stuck = vaState.recognition;
+                    if (stuck) { try { stuck.abort(); } catch (e2) {} }
+                    vaFinishWebSpeech('process');
+                }, VA_SPEECH_STOP_WAIT_MS);
+                try { rec.stop(); } catch (e) {}
+            }
+
+            function vaCancelWebSpeech() {
+                if (vaState.speechDone && !vaState.recognition && !vaState.listening) {
+                    vaCloseListenSheet();
+                    vaSetMicStatus('Cancelled — nothing was saved.', 'info');
+                    return;
+                }
+                vaState.speechCancel = true;
+                vaState.speechStopping = true;
+                const rec = vaState.recognition;
+                if (rec) { try { rec.abort(); } catch (e) { try { rec.stop(); } catch (e2) {} } }
+                vaFinishWebSpeech('cancel');
+            }
+
+            function vaStopListening() {
+                if (vaState.recording) { vaStopRecording(); return; }
+                if (!vaState.recognition && !vaState.listening) return;
+                vaState.speechDone = true;
+                vaState.speechStopping = false;
+                vaClearSpeechTimers();
+                const rec = vaState.recognition;
+                vaState.recognition = null;
+                vaState.listening = false;
+                if (rec) { try { rec.abort(); } catch (e) { try { rec.stop(); } catch (e2) {} } }
+                vaUpdateMicBtn();
+                const el = document.getElementById('vaMicStatus');
+                if (el && /Listening/.test(el.textContent)) vaSetMicStatus('', 'info');
+            }
+
+            // Stop everything and throw the audio away (Cancel / Clear).
+            function vaAbortVoice() {
+                vaState.aiSeq++;
+                vaState.thinking = false;
+                if (vaState.recording || vaState.recorder) { vaState.recDiscard = true; vaStopRecording(); }
+                if (vaState.recognition || vaState.listening || vaState.speechStopping) vaCancelWebSpeech();
+                else vaUpdateMicBtn();
+            }
+
             function vaToggleMicWebSpeech(note) {
+                if (vaState.speechStopping || vaState.listening) { vaRequestWebSpeechStop(); return; }
                 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
                 if (!SR) {
                     vaSetMicStatus((note ? note + ' ' : '') + 'Voice input isn\'t supported in this browser. On iPhone open the app in Safari, on Android use Chrome — or tap the 🎤 dictation key on your keyboard and then tap Check / Ask.', 'error');
                     return;
                 }
-                if (vaState.listening) { vaStopListening(); return; }
                 const input = document.getElementById('vaInput');
                 const rec = new SR();
                 rec.lang = document.getElementById('vaLangSelect')?.value || 'en-IN';
                 rec.interimResults = true;
                 rec.continuous = false;
                 rec.maxAlternatives = 1;
+                vaState.speechDone = false;
+                vaState.speechStopping = false;
+                vaState.speechCancel = false;
+                vaState.speechLive = '';
                 let finalText = '';
                 rec.onstart = () => {
+                    if (vaState.recognition !== rec) return;
                     vaState.listening = true;
                     vaState.listenStartedAt = Date.now();
                     vaUpdateMicBtn();
-                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when done.', 'live');
+                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when you are done.', 'live');
                 };
                 rec.onresult = (ev) => {
                     let interim = '';
@@ -3990,34 +4082,52 @@
                         if (r.isFinal) finalText += r[0].transcript + ' ';
                         else interim += r[0].transcript;
                     }
-                    if (input) input.value = (finalText + interim).replace(/\s+/g, ' ').trim();
+                    const text = (finalText + interim).replace(/\s+/g, ' ').trim();
+                    vaState.speechLive = text;
+                    if (input) input.value = text;
                 };
                 rec.onerror = (ev) => {
+                    if (vaState.speechDone || vaState.recognition !== rec) return;
+                    if (ev.error === 'aborted' || ev.error === 'no-speech') {
+                        if (vaState.speechStopping || ev.error === 'no-speech') vaFinishWebSpeech(vaState.speechCancel ? 'cancel' : 'process');
+                        return;
+                    }
+                    vaState.speechDone = true;
+                    vaClearSpeechTimers();
+                    vaState.recognition = null;
+                    vaState.listening = false;
+                    vaState.speechStopping = false;
+                    vaUpdateMicBtn();
                     const map = {
                         'not-allowed': 'Microphone permission was blocked. Allow mic access for this site in your browser settings, or use keyboard dictation.',
                         'service-not-allowed': 'Speech recognition isn\'t allowed here. Use your keyboard\'s 🎤 dictation key instead.',
-                        'no-speech': 'Didn\'t hear anything — tap Speak and try again.',
                         'audio-capture': 'No microphone found.',
                         'network': 'Speech recognition needs an internet connection in this browser. You can still type.'
                     };
                     vaSetMicStatus(map[ev.error] || `Voice input error: ${ev.error}`, 'error');
                 };
                 rec.onend = () => {
-                    vaState.listening = false;
-                    vaUpdateMicBtn();
-                    const el = document.getElementById('vaMicStatus');
-                    if (el && el.textContent.includes('Listening…')) {
-                        vaSetMicStatus(input && input.value.trim() ? 'Got it — check the text, then tap Check / Ask.' : '', 'info');
-                    }
+                    if (vaState.recognition !== rec && vaState.speechDone) return;
+                    vaFinishWebSpeech(vaState.speechCancel ? 'cancel' : 'process');
                 };
                 vaState.recognition = rec;
-                try { rec.start(); } catch (err) { vaSetMicStatus('Could not start the microphone. Try again.', 'error'); }
+                vaClearSpeechTimers();
+                vaState.speechMaxTimer = setTimeout(() => vaRequestWebSpeechStop(), VA_SPEECH_MAX_MS);
+                try { rec.start(); } catch (err) {
+                    vaClearSpeechTimers();
+                    vaState.recognition = null;
+                    vaState.listening = false;
+                    vaUpdateMicBtn();
+                    vaSetMicStatus('Could not start the microphone. Try again.', 'error');
+                }
             }
 
             // ---------------- Smart voice: record audio -> Gemini (through the sync script) ----------------
             // The Gemini API key lives only in the Apps Script (Script Property GEMINI_API_KEY).
             // The app sends the recording to the sync web-app URL with the sync key it already stores.
             const VA_REC_MAX_MS = 30000;
+            const VA_SPEECH_MAX_MS = 30000;
+            const VA_SPEECH_STOP_WAIT_MS = 1500;
             const VA_REC_MIN_MS = 500;
             const VA_AI_TIMEOUT_MS = 45000;
             const VA_AI_PERMANENT_ERRORS = ['no_api_key', 'unknown action', 'unauthorized'];
@@ -4139,9 +4249,9 @@
             }
 
             function vaToggleMic() {
-                if (vaState.thinking) return;
+                if (vaState.thinking || vaState.speechStopping || vaState.recStopping) return;
                 if (vaState.recording) { vaStopRecording(); return; }
-                if (vaState.listening) { vaStopListening(); return; }
+                if (vaState.listening) { vaRequestWebSpeechStop(); return; }
                 const cfg = syncGetConfig();
                 let reason = '';
                 if (!cfg) reason = 'Smart voice needs Cloud Sync connected — using basic voice instead.';
@@ -4184,6 +4294,9 @@
                     vaToggleMicWebSpeech('Couldn\'t start the recorder — using basic voice instead.');
                     return;
                 }
+                vaState.recCfg = cfg;
+                vaState.recFinished = false;
+                vaState.recStopping = false;
                 vaState.recording = true;
                 vaState.recStartedAt = Date.now();
                 clearTimeout(vaState.recTimer);
@@ -4193,9 +4306,22 @@
             }
 
             function vaStopRecording() {
-                clearTimeout(vaState.recTimer);
+                if (vaState.recStopping) return;
                 const rec = vaState.recorder;
-                if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch (e) { vaFinishRecording(null, ''); } }
+                if (!rec && !vaState.recording) return;
+                vaState.recStopping = true;
+                vaState.recording = false;
+                clearTimeout(vaState.recTimer);
+                vaUpdateMicBtn();
+                clearTimeout(vaState.recWatch);
+                vaState.recWatch = setTimeout(() => {
+                    if (!vaState.recFinished) vaFinishRecording(vaState.recCfg || null, (rec && rec.mimeType) || '');
+                }, VA_SPEECH_STOP_WAIT_MS);
+                if (rec && rec.state !== 'inactive') {
+                    try { rec.stop(); } catch (e) { vaFinishRecording(vaState.recCfg || null, ''); }
+                } else if (!vaState.recFinished) {
+                    vaFinishRecording(vaState.recCfg || null, '');
+                }
             }
 
             function vaBlobToBase64(blob) {
@@ -4208,6 +4334,10 @@
             }
 
             async function vaFinishRecording(cfg, mime) {
+                if (vaState.recFinished) return;
+                vaState.recFinished = true;
+                vaState.recStopping = false;
+                clearTimeout(vaState.recWatch);
                 const chunks = vaState.recChunks;
                 const discard = vaState.recDiscard;
                 const heldMs = Date.now() - vaState.recStartedAt;
@@ -4215,7 +4345,10 @@
                 vaState.recStream = null; vaState.recorder = null; vaState.recChunks = []; vaState.recording = false; vaState.recDiscard = false;
                 clearTimeout(vaState.recTimer);
                 vaUpdateMicBtn();
-                if (discard || !cfg) { vaSetMicStatus(''); return; }
+                if (discard || !cfg) {
+                    vaSetMicStatus(discard ? 'Cancelled — nothing was saved.' : '', 'info');
+                    return;
+                }
                 const blob = new Blob(chunks, { type: mime });
                 if (heldMs < VA_REC_MIN_MS || blob.size < 800) {
                     vaSetMicStatus('Didn\'t catch anything — tap Speak, talk, then tap Stop.', 'error');
@@ -4368,8 +4501,6 @@
                     else { const out = document.getElementById('vaOutput'); if (out) out.innerHTML = ''; }
                 } else if (action === 'va-listen-cancel') {
                     vaAbortVoice();
-                    vaSetMicStatus('Cancelled — nothing was saved.', 'info');
-                    vaSyncListenPanel();
                 } else if (action === 'va-examples') {
                     document.getElementById('vaExamplesSheet')?.classList.remove('hidden');
                 } else if (action === 'va-examples-close') {

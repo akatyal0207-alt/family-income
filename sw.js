@@ -1,4 +1,4 @@
-const CACHE = "family-income-v-20261209f";
+const CACHE = "family-income-v-20261209g";
 const PRECACHE = /*PRECACHE_START*/["./","apple-touch-icon.png","badge-96.png","favicon-16.png","favicon-32.png","favicon.ico","icon-192.png","icon-512.png","maskable-192.png","maskable-512.png","index.html","lib/family-logic.js","logo.svg","manifest.webmanifest","notif-icon-192.png"]/*PRECACHE_END*/;
 
 const EXTRA_URLS = [
