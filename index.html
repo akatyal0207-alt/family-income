@@ -926,6 +926,16 @@
                 </div>
             </details>
 
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <h3 class="text-xs font-extrabold text-slate-900">Phone notifications</h3>
+                <p id="pushStatusText" class="text-[11px] text-slate-600">Connect Cloud Sync, then enable notifications on this phone.</p>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" data-action="push-enable" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">Enable on this phone</button>
+                    <button type="button" data-action="push-disable" class="px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-extrabold">Turn off</button>
+                </div>
+                <p class="text-[10px] text-slate-500 leading-snug">Android Chrome: open the browser menu, choose Install app (or Add to Home screen), then open Family Income from the home-screen icon — not from the browser tab — and tap Enable. Allow the permission prompt. Until a notification shows up here, ntfy still sends the same reminders. iPhone needs the app on the Home Screen and iOS 16.4 or newer.</p>
+            </div>
+
             <div id="syncConnectedActions" class="hidden grid grid-cols-2 gap-2">
                 <button type="button" id="syncNowBtn" data-action="sync-now" class="px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">Sync now</button>
                 <button type="button" data-action="sync-copy-link" class="px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-extrabold">Copy setup link</button>
@@ -4671,7 +4681,92 @@
                 const p = document.getElementById('syncPanel');
                 if (!p) return;
                 p.classList.toggle('hidden', !open);
-                if (open) { syncFillPanelFields(); syncSetStatus(syncState.status); }
+                if (open) { syncFillPanelFields(); syncSetStatus(syncState.status); pushRefreshStatus(); }
+            }
+
+            function pushB64ToUint8(s) {
+                let str = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+                while (str.length % 4) str += '=';
+                const bin = atob(str);
+                const out = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+                return out;
+            }
+
+            function pushSetStatus(text) {
+                const el = document.getElementById('pushStatusText');
+                if (el) el.textContent = text;
+            }
+
+            async function pushRefreshStatus() {
+                if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+                    pushSetStatus('This browser cannot receive web push. ntfy reminders still work.');
+                    return;
+                }
+                try {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.getSubscription();
+                    if (sub) pushSetStatus('This phone is subscribed. Reminders can show up as app notifications.');
+                    else if (Notification.permission === 'denied') pushSetStatus('Notifications are blocked. Allow them in Chrome site settings, then try again.');
+                    else pushSetStatus(syncGetConfig() ? 'Not subscribed on this phone yet.' : 'Connect Cloud Sync first, then enable notifications.');
+                } catch (err) {
+                    pushSetStatus('Could not check the notification subscription.');
+                }
+            }
+
+            async function pushEnable() {
+                const cfg = syncGetConfig();
+                if (!cfg) { pushSetStatus('Connect Cloud Sync first (the same key the app already uses).'); return; }
+                if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+                    pushSetStatus('This browser cannot receive web push. ntfy reminders still work.');
+                    return;
+                }
+                let perm;
+                try { perm = await Notification.requestPermission(); } catch (err) { perm = 'denied'; }
+                if (perm !== 'granted') { pushSetStatus('Permission was not granted.'); return; }
+                pushSetStatus('Asking the sync script for the notification key…');
+                let info;
+                try { info = await syncRequest(cfg, { action: 'pushConfig' }); }
+                catch (err) { pushSetStatus(err && err.message ? err.message : 'Could not reach the sync script.'); return; }
+                if (!info || !info.publicKey) {
+                    pushSetStatus('Web push is not set up on the script yet (VAPID keys). ntfy still sends reminders.');
+                    return;
+                }
+                try {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.subscribe({
+                        userVisibleOnly: true,
+                        applicationServerKey: pushB64ToUint8(info.publicKey)
+                    });
+                    const json = sub.toJSON();
+                    await syncRequest(cfg, {
+                        action: 'pushSubscribe',
+                        subscription: { endpoint: json.endpoint, keys: json.keys || {} },
+                        device: syncGetMeta().deviceId
+                    });
+                    pushSetStatus('Notifications on for this phone. A reminder will show “Open the app to log income” until you confirm it, then you can set NTFY_FALLBACK to off.');
+                    showToast('Notifications enabled on this phone');
+                } catch (err) {
+                    pushSetStatus('Could not subscribe. Install the app from the Chrome menu, open the home-screen icon, and try again.');
+                }
+            }
+
+            async function pushDisable() {
+                const cfg = syncGetConfig();
+                let endpoint = '';
+                try {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.getSubscription();
+                    if (sub) {
+                        endpoint = sub.endpoint;
+                        await sub.unsubscribe();
+                    }
+                } catch (err) { /* still tell the server if we have an endpoint */ }
+                if (cfg && endpoint) {
+                    try { await syncRequest(cfg, { action: 'pushUnsubscribe', endpoint }); } catch (err) {}
+                }
+                pushSetStatus('Notifications are off on this phone. ntfy reminders are unchanged.');
+                showToast('Notifications turned off on this phone');
             }
             function syncStartPolling() {
                 clearInterval(syncState.pollTimer);
@@ -4685,6 +4780,8 @@
                 if (!btn) return;
                 const a = btn.dataset.action;
                 if (a === 'sync-open') syncOpenPanel(true);
+                else if (a === 'push-enable') pushEnable();
+                else if (a === 'push-disable') pushDisable();
                 else if (a === 'sync-close') syncOpenPanel(false);
                 else if (a === 'sync-now') { syncState.detail = ''; syncNow('manual'); }
                 else if (a === 'sync-connect-code') {

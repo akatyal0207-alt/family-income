@@ -125,6 +125,10 @@ function handle_(body) {
     return voiceParse_(body);
   }
 
+  if (body.action === 'pushConfig') return pushConfig_();
+  if (body.action === 'pushSubscribe') return pushSubscribe_(body);
+  if (body.action === 'pushUnsubscribe') return pushUnsubscribe_(body);
+
   return { ok: false, error: 'unknown action' };
 }
 
@@ -685,8 +689,8 @@ function reminderMorning() { return reminderCheck_('morning', -1); }
 function reminderWeekly() {
   var today = reminderTodayIso_();
   var text = weeklySummaryText_(readState_().state, today);
-  var res = reminderSendPush_(text, 'Family Income — last week');
-  var out = { kind: 'weekly', date: today, sent: res.ok, status: res.status, detail: res.detail || '' };
+  var res = reminderDeliver_(text, 'Family Income — last week');
+  var out = { kind: 'weekly', date: today, sent: res.ok, via: res.via, detail: (res.ntfy && res.ntfy.detail) || '' };
   Logger.log(JSON.stringify(out));
   return out;
 }
@@ -750,8 +754,8 @@ function reminderCheck_(kind, dayOffset) {
   if (count > 0) {
     out = { kind: kind, date: iso, entries: count, sent: false };
   } else {
-    var res = reminderSendPush_(reminderMessage_(kind, iso));
-    out = { kind: kind, date: iso, entries: 0, sent: res.ok, status: res.status };
+    var res = reminderDeliver_(reminderMessage_(kind, iso), 'Family Income');
+    out = { kind: kind, date: iso, entries: 0, sent: res.ok, status: res.ntfy && res.ntfy.status, via: res.via };
   }
   Logger.log(JSON.stringify(out));
   return out;
@@ -940,4 +944,174 @@ function backupStateDaily() {
   var out = { ok: true, name: name };
   Logger.log(JSON.stringify(out));
   return out;
+}
+
+// =====================================================================
+// Web Push (VAPID, payload-less) — no extra server, no paid service
+// =====================================================================
+// Script Properties (set by you, never committed):
+//   VAPID_PUBLIC_KEY   base64url uncompressed P-256 public key (65 bytes)
+//   VAPID_PRIVATE_KEY  base64url 32-byte private scalar
+//   VAPID_SUBJECT      mailto:you@example.com
+//   NTFY_FALLBACK      "off" once web push is confirmed on the phone; otherwise ntfy still sends
+// Generate keys on your computer: node scripts/generate-vapid-keys.js
+// Subscriptions live on the PushSubs sheet. A push with no body shows a generic
+// notification from the service worker (payload encryption is not required).
+
+var PUSH_SHEET = 'PushSubs';
+
+function vapidConfig_() {
+  var props = PropertiesService.getScriptProperties();
+  var publicKey = String(props.getProperty('VAPID_PUBLIC_KEY') || '').trim();
+  var privateKey = String(props.getProperty('VAPID_PRIVATE_KEY') || '').trim();
+  var subject = String(props.getProperty('VAPID_SUBJECT') || '').trim();
+  if (!publicKey || !privateKey || !subject) return null;
+  if (publicKey.indexOf('REPLACE_') === 0 || privateKey.indexOf('REPLACE_') === 0) return null;
+  if (subject.indexOf('mailto:') !== 0) return null;
+  return { publicKey: publicKey, privateKey: privateKey, subject: subject };
+}
+
+function pushConfig_() {
+  var cfg = vapidConfig_();
+  if (!cfg) return { ok: false, error: 'no_vapid' };
+  return { ok: true, publicKey: cfg.publicKey, subject: cfg.subject };
+}
+
+function getPushSheet_() {
+  var ss = getSpreadsheet_();
+  var sh = ss.getSheetByName(PUSH_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(PUSH_SHEET);
+    sh.getRange(1, 1, 1, 5).setValues([['endpoint', 'p256dh', 'auth', 'device', 'updatedAt']]);
+  }
+  return sh;
+}
+
+/** Pure: merge one subscription into the row list. Later call replaces the same endpoint. */
+function pushUpsertRows_(rows, sub) {
+  var endpoint = String(sub.endpoint || '');
+  var next = [];
+  var updated = false;
+  (rows || []).forEach(function (row) {
+    if (String(row[0]) === endpoint) {
+      next.push([endpoint, sub.p256dh || '', sub.auth || '', sub.device || '', sub.updatedAt || '']);
+      updated = true;
+    } else if (row[0]) next.push(row);
+  });
+  if (!updated) next.push([endpoint, sub.p256dh || '', sub.auth || '', sub.device || '', sub.updatedAt || '']);
+  return { rows: next, updated: updated };
+}
+
+function pushReadRows_() {
+  var sh = getPushSheet_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 5).getValues();
+}
+
+function pushWriteRows_(rows) {
+  var sh = getPushSheet_();
+  var last = sh.getLastRow();
+  if (last >= 2) sh.getRange(2, 1, last - 1, 5).clearContent();
+  if (!rows.length) return;
+  sh.getRange(2, 1, rows.length, 5).setValues(rows);
+}
+
+function pushSubscribe_(body) {
+  var sub = (body && body.subscription) || {};
+  var endpoint = String(sub.endpoint || '');
+  var keys = sub.keys || {};
+  if (!/^https:\/\/[^ ]+$/.test(endpoint) || endpoint.length > 2000) return { ok: false, error: 'bad_subscription' };
+  var row = {
+    endpoint: endpoint,
+    p256dh: String(keys.p256dh || '').slice(0, 200),
+    auth: String(keys.auth || '').slice(0, 80),
+    device: String(body.device || '').slice(0, 60),
+    updatedAt: new Date().toISOString()
+  };
+  var merged = pushUpsertRows_(pushReadRows_(), row);
+  pushWriteRows_(merged.rows);
+  return { ok: true, updated: merged.updated, count: merged.rows.length };
+}
+
+function pushUnsubscribe_(body) {
+  var endpoint = String((body && body.endpoint) || '');
+  var rows = pushReadRows_().filter(function (row) { return String(row[0]) !== endpoint; });
+  pushWriteRows_(rows);
+  return { ok: true, count: rows.length };
+}
+
+/** Authorization header for one payload-less Web Push POST. Pure aside from the clock. */
+function webPushAuthorization_(endpoint, vapid, nowSec) {
+  var aud = String(endpoint).match(/^(https:\/\/[^\/]+)/);
+  if (!aud || !vapid) return null;
+  var exp = (nowSec || Math.floor(Date.now() / 1000)) + 12 * 60 * 60;
+  var jwt = es256SignJwt_(vapid.privateKey, { aud: aud[1], exp: exp, sub: vapid.subject });
+  return {
+    Authorization: 'vapid t=' + jwt + ',k=' + vapid.publicKey,
+    TTL: '86400',
+    Urgency: 'normal'
+  };
+}
+
+function webPushSendOne_(endpoint, vapid) {
+  var headers = webPushAuthorization_(endpoint, vapid);
+  if (!headers) return { ok: false, status: 0, detail: 'bad_endpoint' };
+  var res = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    payload: '',
+    contentType: 'application/octet-stream',
+    headers: {
+      Authorization: headers.Authorization,
+      TTL: headers.TTL,
+      Urgency: headers.Urgency,
+      'Content-Length': '0'
+    },
+    muteHttpExceptions: true
+  });
+  var status = res.getResponseCode();
+  return { ok: status === 201 || status === 200 || status === 202, status: status };
+}
+
+function webPushBroadcast_() {
+  var vapid = vapidConfig_();
+  if (!vapid) return { attempted: 0, ok: 0, error: 'no_vapid' };
+  var rows = pushReadRows_();
+  var keep = [];
+  var ok = 0;
+  rows.forEach(function (row) {
+    var endpoint = String(row[0] || '');
+    if (!endpoint) return;
+    var result;
+    try { result = webPushSendOne_(endpoint, vapid); }
+    catch (err) { result = { ok: false, status: -1 }; }
+    if (result.status === 404 || result.status === 410) return;
+    keep.push(row);
+    if (result.ok) ok++;
+  });
+  if (keep.length !== rows.length) pushWriteRows_(keep);
+  return { attempted: rows.length, ok: ok, remaining: keep.length };
+}
+
+/**
+ * Send a reminder. Web Push when at least one phone is subscribed.
+ * ntfy still sends unless Script Property NTFY_FALLBACK is "off" AND web push reached a phone.
+ */
+function reminderDeliver_(message, title) {
+  var push = { attempted: 0, ok: 0 };
+  try { push = webPushBroadcast_(); }
+  catch (err) { push = { attempted: 0, ok: 0, error: String((err && err.message) || err).slice(0, 160) }; }
+  var fallback = String(PropertiesService.getScriptProperties().getProperty('NTFY_FALLBACK') || '').trim().toLowerCase();
+  var ntfy;
+  if (push.ok > 0 && fallback === 'off') ntfy = { ok: false, status: 0, skipped: true };
+  else ntfy = reminderSendPush_(message, title);
+  var via = (push.ok > 0 && ntfy.ok) ? 'webpush+ntfy' : (push.ok > 0 ? 'webpush' : (ntfy.ok ? 'ntfy' : 'none'));
+  return { ok: push.ok > 0 || ntfy.ok, via: via, push: push, ntfy: ntfy };
+}
+
+/** Editor helper: push a test notification to every saved subscription. Does not use ntfy. */
+function testWebPush() {
+  var res = webPushBroadcast_();
+  Logger.log(JSON.stringify(res));
+  return res;
 }
