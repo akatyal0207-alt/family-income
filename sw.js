@@ -1,5 +1,5 @@
-const CACHE = "family-income-v-20261206a";
-const PRECACHE = /*PRECACHE_START*/["./","apple-touch-icon.png","favicon-16.png","favicon-32.png","favicon.ico","icon-192.png","icon-512.png","maskable-192.png","maskable-512.png","index.html","logo.svg","manifest.webmanifest"]/*PRECACHE_END*/;
+const CACHE = "family-income-v-20261209c";
+const PRECACHE = /*PRECACHE_START*/["./","apple-touch-icon.png","favicon-16.png","favicon-32.png","favicon.ico","icon-192.png","icon-512.png","maskable-192.png","maskable-512.png","index.html","lib/family-logic.js","logo.svg","manifest.webmanifest"]/*PRECACHE_END*/;
 
 const EXTRA_URLS = [
   "https://cdn.tailwindcss.com",
@@ -36,6 +36,46 @@ self.addEventListener("activate", (event) => {
       await self.clients.claim();
     })(),
   );
+});
+
+self.addEventListener("push", (event) => {
+  // Payload-less VAPID pushes have no event.data. The text is generic on purpose:
+  // encrypting a body needs AES-GCM, which this Apps Script sender does not do.
+  let title = "Family Income";
+  let body = "Reminder — open the app to log income.";
+  if (event.data) {
+    try {
+      const data = event.data.json();
+      if (data && data.title) title = String(data.title);
+      if (data && data.body) body = String(data.body);
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text) body = text;
+      } catch { /* keep the generic body */ }
+    }
+  }
+  event.waitUntil(self.registration.showNotification(title, {
+    body,
+    icon: "icon-192.png",
+    badge: "icon-192.png",
+    data: { url: "./" },
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL((event.notification.data && event.notification.data.url) || "./", self.registration.scope).href;
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of all) {
+      if ("focus" in client) {
+        await client.focus();
+        return;
+      }
+    }
+    if (self.clients.openWindow) await self.clients.openWindow(target);
+  })());
 });
 
 self.addEventListener("fetch", (event) => {

@@ -35,9 +35,11 @@
         .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
         button { cursor: pointer; touch-action: manipulation; }
         button:active { transform: scale(0.985); }
+        @keyframes va-pulse { 50% { transform: scale(1.08); opacity: 0.72; } }
+        .va-pulse { animation: va-pulse 1.15s ease-in-out infinite; }
     </style>
 </head>
-<body class="bg-slate-50 text-slate-900 font-sans antialiased min-h-screen pb-24 sm:pb-12">
+<body class="bg-slate-50 text-slate-900 font-sans antialiased min-h-screen pb-32 sm:pb-28">
 
     <!-- ===================================================================== -->
     <!-- TOP STICKY HEADER                                                     -->
@@ -136,7 +138,7 @@
                         <span class="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-lg shrink-0" aria-hidden="true">🎙️</span>
                         <div class="min-w-0">
                             <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Voice &amp; Smart Assistant</h2>
-                            <p class="text-xs text-slate-500">Speak or type in English, Hindi or Hinglish. Log entries (you confirm before anything saves) or ask about past totals.</p>
+                            <p class="text-xs text-slate-500">Speak or type in English, Hindi or Hinglish. Log, change, or delete entries — nothing is saved until you confirm. Questions (“how much did Aditya make this week?”, “Is mahine Uber se kitna bana?”) are answered on this phone from saved entries, including offline.</p>
                         </div>
                     </div>
                     <select id="vaLangSelect" aria-label="Speech language"
@@ -152,11 +154,7 @@
                     placeholder="e.g. Aaj Aditya ke 7 hours BC Liquor aur $100 Uber daal de…"
                     class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400 text-sm font-semibold text-slate-900 resize-none"></textarea>
 
-                <div class="grid grid-cols-[auto_1fr_auto] gap-2">
-                    <button type="button" id="vaMicBtn" data-action="va-mic"
-                        class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap">
-                        🎤 Speak
-                    </button>
+                <div class="grid grid-cols-[1fr_auto] gap-2">
                     <button type="button" id="vaRunBtn" data-action="va-run"
                         class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-sm transition">
                         Check / Ask
@@ -166,6 +164,7 @@
                         Clear
                     </button>
                 </div>
+                <p class="text-[11px] text-slate-500">The microphone button stays at the bottom of every tab.</p>
 
                 <p id="vaMicStatus" class="hidden text-xs font-semibold rounded-xl px-3 py-2"></p>
 
@@ -193,6 +192,18 @@
                     <button type="button" data-action="va-chip" data-text="This week Aditya Uber total?"
                         class="shrink-0 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] font-bold whitespace-nowrap">
                         ❓ This week Aditya Uber total?
+                    </button>
+                    <button type="button" data-action="va-chip" data-text="how much did Aditya make this week?"
+                        class="shrink-0 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] font-bold whitespace-nowrap">
+                        ❓ How much did Aditya make this week?
+                    </button>
+                    <button type="button" data-action="va-chip" data-text="delete Neha's BC Liquor yesterday"
+                        class="shrink-0 px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-[11px] font-bold whitespace-nowrap">
+                        🗑️ delete Neha's BC Liquor yesterday
+                    </button>
+                    <button type="button" data-action="va-chip" data-text="change Aditya Uber to 80"
+                        class="shrink-0 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold whitespace-nowrap">
+                        ✏️ change Aditya Uber to 80
                     </button>
                 </div>
 
@@ -231,6 +242,10 @@
                         <button type="button" data-action="copy-home-summary"
                             class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-extrabold transition">
                             Copy Summary
+                        </button>
+                        <button type="button" data-action="export-csv-all"
+                            class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold transition">
+                            Export CSV
                         </button>
                         <button type="button" data-action="whatsapp-home-summary"
                             class="px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 text-xs font-extrabold transition">
@@ -308,6 +323,7 @@
                             <div class="lg:text-right">
                                 <span id="homePeriodTotalLabel" class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Selected Day Total</span>
                                 <span id="homeSelectedDayGrandTotal" class="text-2xl sm:text-3xl font-extrabold text-emerald-600">$0.00</span>
+                                <span id="homeNetAfterFuel" class="block text-[11px] font-bold text-slate-500"></span>
                             </div>
                             <button type="button" data-action="open-daily-entry-selected"
                                 class="px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition shrink-0">
@@ -356,6 +372,27 @@
                 </div>
 
                 <div id="homeMonthFiveMembersGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+
+                <div id="homeGoalBlock" class="space-y-2.5 pt-3 border-t border-white/10">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Household goal</span>
+                        <span id="homeGoalCaption" class="text-xs font-extrabold text-white text-right"></span>
+                    </div>
+                    <div class="h-2.5 rounded-full bg-white/10 overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="homeGoalBarTrack">
+                        <div id="homeGoalBar" class="h-2.5 rounded-full bg-emerald-400" style="width:0%"></div>
+                    </div>
+                    <div class="flex flex-wrap items-end gap-2">
+                        <label class="text-[10px] font-extrabold text-slate-400">$ / month
+                            <input type="number" id="homeGoalInput" min="0" step="1" inputmode="decimal" placeholder="e.g. 8000"
+                                class="mt-1 block w-28 px-2 py-1.5 rounded-lg bg-white/10 border border-white/20 text-sm font-extrabold text-white">
+                        </label>
+                        <button type="button" data-action="save-goal" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold">Save goal</button>
+                    </div>
+                    <details class="text-xs text-slate-300">
+                        <summary class="cursor-pointer font-extrabold text-slate-200">Optional goals per person</summary>
+                        <div id="homeGoalMembers" class="mt-2 space-y-2"></div>
+                    </details>
+                </div>
             </div>
 
             <!-- Recent Days List -->
@@ -743,6 +780,49 @@
                 </div>
             </div>
 
+            <!-- VEHICLE COSTS (optional) -->
+            <div id="cardVehicles" class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+                <div>
+                    <h3 class="text-base font-extrabold text-slate-900">Vehicle costs <span class="text-xs font-semibold text-slate-500">optional</span></h3>
+                    <p class="text-xs text-slate-500">Tesla Model Y electricity and Toyota Camry gas for this day. Net is the day's income minus these costs. Leave a field blank to skip it.</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="p-3 rounded-xl bg-sky-50 border border-sky-200 space-y-2">
+                        <p class="text-xs font-extrabold text-sky-950">Tesla Model Y · electricity</p>
+                        <div class="flex gap-2">
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">kWh
+                                <input type="number" id="input-tesla-kwh" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-sky-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">Cost $
+                                <input type="number" id="input-tesla-cost" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-sky-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                        </div>
+                    </div>
+                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                        <p class="text-xs font-extrabold text-amber-950">Toyota Camry · gas</p>
+                        <div class="flex gap-2">
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">Liters
+                                <input type="number" id="input-camry-liters" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">Cost $
+                                <input type="number" id="input-camry-cost" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p id="entryNetAfterFuel" class="text-sm font-extrabold text-slate-800">Net after fuel $0.00</p>
+                    <button type="button" data-action="save-vehicles"
+                        class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">
+                        Save vehicle costs
+                    </button>
+                </div>
+            </div>
+
             <!-- BOTTOM GRAND TOTAL SUMMARY BAR & SAVE & MARK DAY COMPLETED -->
             <div class="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 border border-slate-800 shadow-lg space-y-4">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
@@ -787,9 +867,13 @@
                         class="px-3.5 py-2.5 rounded-xl bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-900 border border-fuchsia-200 text-xs font-extrabold shadow-sm">
                         Sync / Restore All Data
                     </button>
-                    <button type="button" data-action="export-csv"
+                    <button type="button" data-action="export-csv-all"
                         class="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-sm">
-                        Export CSV
+                        Export all CSV
+                    </button>
+                    <button type="button" data-action="export-csv"
+                        class="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-extrabold shadow-sm">
+                        Export this view
                     </button>
                     <button type="button" data-action="share-whatsapp"
                         class="px-3.5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 text-xs font-extrabold shadow-sm">
@@ -818,6 +902,8 @@
                     </select>
                 </div>
             </div>
+
+            <div id="historyCharts" class="space-y-4"></div>
 
             <div id="historyEntriesContainer" class="space-y-4"></div>
         </section>
@@ -860,6 +946,16 @@
                 </div>
             </details>
 
+            <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <h3 class="text-xs font-extrabold text-slate-900">Phone notifications</h3>
+                <p id="pushStatusText" class="text-[11px] text-slate-600">Connect Cloud Sync, then enable notifications on this phone.</p>
+                <div class="grid grid-cols-2 gap-2">
+                    <button type="button" data-action="push-enable" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">Enable on this phone</button>
+                    <button type="button" data-action="push-disable" class="px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-extrabold">Turn off</button>
+                </div>
+                <p class="text-[10px] text-slate-500 leading-snug">Android Chrome: open the browser menu, choose Install app (or Add to Home screen), then open Family Income from the home-screen icon — not from the browser tab — and tap Enable. Allow the permission prompt. Until a notification shows up here, ntfy still sends the same reminders. iPhone needs the app on the Home Screen and iOS 16.4 or newer.</p>
+            </div>
+
             <div id="syncConnectedActions" class="hidden grid grid-cols-2 gap-2">
                 <button type="button" id="syncNowBtn" data-action="sync-now" class="px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">Sync now</button>
                 <button type="button" data-action="sync-copy-link" class="px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-extrabold">Copy setup link</button>
@@ -873,6 +969,49 @@
     <!-- ===================================================================== -->
     <!-- TOAST NOTIFICATION                                                    -->
     <!-- ===================================================================== -->
+    <div id="vaDock" class="fixed bottom-5 right-4 z-40 flex flex-col items-end gap-2">
+        <button type="button" data-action="va-examples" class="px-3 py-1.5 rounded-full bg-white border border-slate-200 shadow-md text-[11px] font-extrabold text-slate-800">
+            What can I say?
+        </button>
+        <button type="button" id="vaFab" data-action="va-mic" aria-label="Speak"
+            class="w-14 h-14 rounded-full bg-slate-900 text-white text-2xl shadow-lg">
+            🎤
+        </button>
+    </div>
+
+    <div id="vaListenPanel" class="hidden fixed inset-0 z-50 bg-slate-950/50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby="vaListenTitle">
+        <div class="w-full max-w-md bg-white rounded-t-3xl p-6 pb-8 space-y-4 shadow-2xl">
+            <div class="flex flex-col items-center gap-3">
+                <div class="va-pulse w-20 h-20 rounded-full bg-rose-500 text-white text-3xl flex items-center justify-center" aria-hidden="true">🎤</div>
+                <h2 id="vaListenTitle" class="text-base font-extrabold text-slate-900">Listening</h2>
+                <p id="vaListenTimer" class="text-2xl font-extrabold text-slate-900 tabular-nums">0:00</p>
+                <p id="vaListenHint" class="text-xs text-slate-500 text-center">Speak English, Hindi, or Hinglish. Tap Stop when you are done.</p>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+                <button type="button" data-action="va-mic" class="px-4 py-3 rounded-xl bg-slate-900 text-white text-sm font-extrabold">Stop</button>
+                <button type="button" data-action="va-listen-cancel" class="px-4 py-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-extrabold">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="vaExamplesSheet" class="hidden fixed inset-0 z-50 bg-slate-950/50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby="vaExamplesTitle">
+        <div class="w-full max-w-md bg-white rounded-t-3xl p-5 pb-8 space-y-3 shadow-2xl max-h-[80vh] overflow-y-auto">
+            <div class="flex items-center justify-between gap-2">
+                <h2 id="vaExamplesTitle" class="text-base font-extrabold text-slate-900">What can I say?</h2>
+                <button type="button" data-action="va-examples-close" class="w-8 h-8 rounded-xl bg-slate-100 font-extrabold text-slate-700" aria-label="Close">✕</button>
+            </div>
+            <p class="text-xs text-slate-500">English, Hindi, or Hinglish. Nothing is saved until you confirm a change. Questions are answered on this phone.</p>
+            <div class="space-y-2" id="vaExamplesList">
+                <button type="button" data-action="va-example" data-text="Aaj Aditya ke 7 hours BC Liquor aur $100 Uber" class="w-full text-left px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">Log: Aaj Aditya ke 7 hours BC Liquor aur $100 Uber</button>
+                <button type="button" data-action="va-example" data-text="delete Neha's BC Liquor yesterday" class="w-full text-left px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-900">Delete: delete Neha's BC Liquor yesterday</button>
+                <button type="button" data-action="va-example" data-text="change Aditya Uber to 80" class="w-full text-left px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950">Change: change Aditya Uber to 80</button>
+                <button type="button" data-action="va-example" data-text="how much did Aditya make this week?" class="w-full text-left px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-900">Ask: how much did Aditya make this week?</button>
+                <button type="button" data-action="va-example" data-text="Is mahine Uber se kitna bana?" class="w-full text-left px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-900">Ask: Is mahine Uber se kitna bana?</button>
+                <button type="button" data-action="va-example" data-text="change Neha BC Liquor yesterday to 5 hours" class="w-full text-left px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950">Change hours: Neha BC Liquor yesterday to 5 hours</button>
+            </div>
+        </div>
+    </div>
+
     <div id="toastBanner" class="hidden fixed bottom-6 right-4 left-4 sm:left-auto sm:w-96 z-50 bg-slate-900 text-white px-4 py-3.5 rounded-2xl shadow-xl border border-slate-700 flex items-center justify-between">
         <span id="toastMessage" class="text-xs sm:text-sm font-bold text-emerald-300">Saved!</span>
         <button type="button" data-action="hide-toast" class="text-slate-400 hover:text-white ml-2 text-xs font-extrabold">✕</button>
@@ -881,6 +1020,7 @@
     <!-- ===================================================================== -->
     <!-- APPLICATION LOGIC                                                     -->
     <!-- ===================================================================== -->
+    <script src="lib/family-logic.js"></script>
     <script>
         (function () {
             'use strict';
@@ -1038,7 +1178,9 @@
                 completedDates: {},
                 showOffSchedule: false,
                 pendingDeleteKey: null,
-                pendingResetConfirm: false
+                pendingResetConfirm: false,
+                vehicles: {},
+                goals: { monthly: 0, byMember: {} }
             };
 
             let toastTimeout = null;
@@ -1159,6 +1301,12 @@
                 const resolvedNote = typeof note === 'string'
                     ? note
                     : (existing && typeof existing.note === 'string' ? existing.note : '');
+                const hourly = Boolean(isHourly);
+                const parsedHours = parseFloat(hours);
+                // Optional ride hours (Uber/Lyft) are stored even when the stream is not hourly-rate.
+                const storeHours = hourly
+                    ? Math.max(0, Number.isFinite(parsedHours) ? parsedHours : 0)
+                    : (Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : undefined);
                 appState.entries[key] = {
                     key,
                     date,
@@ -1166,9 +1314,9 @@
                     stream,
                     amount: cleanAmount,
                     logged: true,
-                    isHourly: Boolean(isHourly),
-                    hours: isHourly ? Math.max(0, parseFloat(hours) || 0) : undefined,
-                    rate: isHourly ? Math.max(0.01, parseFloat(rate) || 26) : undefined,
+                    isHourly: hourly,
+                    hours: storeHours,
+                    rate: hourly ? Math.max(0.01, parseFloat(rate) || 26) : undefined,
                     note: resolvedNote,
                     updatedAt: new Date().toISOString()
                 };
@@ -1243,6 +1391,15 @@
                     if (parsed.completedDates && typeof parsed.completedDates === 'object') {
                         appState.completedDates = parsed.completedDates;
                     }
+                    if (parsed.vehicles && typeof parsed.vehicles === 'object') {
+                        appState.vehicles = parsed.vehicles;
+                    }
+                    if (parsed.goals && typeof parsed.goals === 'object') {
+                        appState.goals = {
+                            monthly: Number(parsed.goals.monthly) > 0 ? Number(parsed.goals.monthly) : 0,
+                            byMember: (parsed.goals.byMember && typeof parsed.goals.byMember === 'object') ? parsed.goals.byMember : {}
+                        };
+                    }
                 } catch (err) {
                     console.warn('Could not load state from localStorage:', err);
                 }
@@ -1254,6 +1411,8 @@
                         rates: appState.rates,
                         entries: appState.entries,
                         completedDates: appState.completedDates,
+                        vehicles: appState.vehicles || {},
+                        goals: appState.goals || { monthly: 0, byMember: {} },
                         lastSavedAt: new Date().toISOString()
                     });
                     localStorage.setItem(STORAGE_KEY, payload);
@@ -1313,11 +1472,14 @@
 
                 ADITYA_DAILY_STREAMS.forEach(s => {
                     const val = Math.max(0, parseFloat(document.getElementById(s.inputId)?.value) || 0);
+                    const hoursEl = document.getElementById(`${s.inputId}-hours`);
+                    const hours = hoursEl ? parseFloat(hoursEl.value) : undefined;
                     upsertCanonicalLog({
                         date: dateISO,
                         member: 'Aditya',
                         stream: s.stream,
                         amount: val,
+                        hours: hoursEl ? hours : undefined,
                         isHourly: false
                     });
                 });
@@ -1523,18 +1685,28 @@
             function buildAdityaDollarRows() {
                 const container = document.getElementById('adityaDollarStreamsContainer');
                 if (!container) return;
-                container.innerHTML = ADITYA_DAILY_STREAMS.map(s => `
+                container.innerHTML = ADITYA_DAILY_STREAMS.map(s => {
+                    const ride = s.stream === 'Uber' || s.stream === 'Lyft';
+                    return `
                     <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2 flex-wrap">
                             <span class="text-xs sm:text-sm font-extrabold text-slate-900">${escapeHTML(s.stream)}</span>
                             <span id="${s.pillId}" class="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-500">
                                 Not Logged
                             </span>
+                            ${ride ? `<span id="${s.inputId}-perhour" class="text-[11px] font-extrabold text-emerald-700"></span>` : ''}
                         </div>
                         <div class="flex items-center gap-2">
+                            ${ride ? `
+                            <label class="flex items-center gap-1 text-[10px] font-extrabold text-slate-500">
+                                hrs
+                                <input type="number" id="${s.inputId}-hours" data-role="ride-hours" data-amount="${s.inputId}" step="0.25" min="0" max="24" value=""
+                                    placeholder="opt" aria-label="${escapeHTML(s.stream)} hours"
+                                    class="w-16 px-2 py-2 rounded-xl border border-slate-300 bg-white text-sm font-extrabold text-slate-900">
+                            </label>` : ''}
                             <div class="relative w-28 sm:w-32">
                                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-extrabold text-xs">$</span>
-                                <input type="number" id="${s.inputId}" data-role="dollar-input" step="0.01" min="0" value="0"
+                                <input type="number" id="${s.inputId}" data-role="dollar-input" data-perhour="${s.inputId}" step="0.01" min="0" value="0"
                                     class="w-full pl-6 pr-2.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-extrabold text-slate-900">
                             </div>
                             <button type="button" data-action="save-dollar-stream" data-member="Aditya" data-stream="${escapeHTML(s.stream)}" data-input="${s.inputId}"
@@ -1542,8 +1714,61 @@
                                 Save
                             </button>
                         </div>
-                    </div>
-                `).join('');
+                    </div>`;
+                }).join('');
+            }
+
+            function prefillVehicleInputs(dateISO) {
+                const row = (appState.vehicles || {})[dateISO] || {};
+                const set = (id, value) => {
+                    const el = document.getElementById(id);
+                    if (el && document.activeElement !== el) el.value = value ? String(value) : '';
+                };
+                set('input-tesla-kwh', row.tesla && row.tesla.kwh);
+                set('input-tesla-cost', row.tesla && row.tesla.cost);
+                set('input-camry-liters', row.camry && row.camry.liters);
+                set('input-camry-cost', row.camry && row.camry.cost);
+                const income = getAllEntriesArray().filter(e => e.date === dateISO).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+                updateEntryNet(dateISO, income);
+            }
+
+            function updateEntryNet(dateISO, income) {
+                const el = document.getElementById('entryNetAfterFuel');
+                if (!el || !window.FamilyLogic) return;
+                const fuel = FamilyLogic.fuelInRange(appState.vehicles, dateISO, dateISO);
+                const net = FamilyLogic.netAfterFuel(income, fuel.fuel);
+                el.textContent = fuel.fuel > 0
+                    ? `Net after fuel ${formatMoney(net)} · Tesla ${fuel.teslaKwh || 0} kWh ${formatMoney(fuel.teslaCost)} · Camry ${fuel.camryLiters || 0} L ${formatMoney(fuel.camryCost)}`
+                    : `Net after fuel ${formatMoney(net)} (no vehicle costs this day)`;
+            }
+
+            function handleSaveVehicles() {
+                const dateISO = appState.selectedDate || getTodayISO();
+                const num = (id) => {
+                    const raw = document.getElementById(id)?.value;
+                    if (raw === '' || raw == null) return 0;
+                    const n = parseFloat(raw);
+                    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+                };
+                const row = {
+                    tesla: { kwh: num('input-tesla-kwh'), cost: num('input-tesla-cost') },
+                    camry: { liters: num('input-camry-liters'), cost: num('input-camry-cost') }
+                };
+                if (!appState.vehicles || typeof appState.vehicles !== 'object') appState.vehicles = {};
+                if (!row.tesla.kwh && !row.tesla.cost && !row.camry.liters && !row.camry.cost) delete appState.vehicles[dateISO];
+                else appState.vehicles[dateISO] = row;
+                saveToStorage(true);
+                renderAll();
+                showToast('Vehicle costs saved');
+            }
+
+            function updateRidePerHour(inputId) {
+                const el = document.getElementById(`${inputId}-perhour`);
+                if (!el || !window.FamilyLogic) return;
+                const amount = parseFloat(document.getElementById(inputId)?.value);
+                const hours = parseFloat(document.getElementById(`${inputId}-hours`)?.value);
+                const rate = FamilyLogic.perHour(amount, hours);
+                el.textContent = rate == null ? '' : `${formatMoney(rate)}/hr`;
             }
 
             function prefillInputsForDate(dateISO) {
@@ -1564,7 +1789,11 @@
                     const rec = getCanonicalEntry(target, 'Aditya', s.stream);
                     const inp = document.getElementById(s.inputId);
                     if (inp) inp.value = rec ? String(rec.amount) : '0';
+                    const hrs = document.getElementById(`${s.inputId}-hours`);
+                    if (hrs) hrs.value = rec && typeof rec.hours === 'number' && rec.hours > 0 ? String(rec.hours) : '';
+                    updateRidePerHour(s.inputId);
                 });
+                prefillVehicleInputs(target);
 
                 const nehaShift = getCanonicalEntry(target, 'Neha', 'BC Liquor • Daily Shift Hours');
                 const nehaHrsEl = document.getElementById('input-Neha-bcl-hours');
@@ -1639,12 +1868,15 @@
                 const inp = document.getElementById(inputId);
                 const parsed = inp ? parseFloat(inp.value) : 0;
                 const amount = (!isNaN(parsed) && parsed >= 0) ? parsed : 0;
+                const hoursEl = document.getElementById(`${inputId}-hours`);
+                const hours = hoursEl ? parseFloat(hoursEl.value) : undefined;
 
                 upsertCanonicalLog({
                     date: dateISO,
                     member,
                     stream,
                     amount,
+                    hours: hoursEl ? hours : undefined,
                     isHourly: false
                 });
 
@@ -1997,6 +2229,13 @@
 
                 document.getElementById('homePeriodTotalLabel').textContent = info.totalLabel;
                 document.getElementById('homeSelectedDayGrandTotal').textContent = formatMoney(periodGrandTotal);
+                const netEl = document.getElementById('homeNetAfterFuel');
+                if (netEl && window.FamilyLogic) {
+                    const fuel = FamilyLogic.fuelInRange(appState.vehicles, info.startISO, info.endISO);
+                    netEl.textContent = fuel.fuel > 0
+                        ? `Net after fuel ${formatMoney(FamilyLogic.netAfterFuel(periodGrandTotal, fuel.fuel))} · fuel ${formatMoney(fuel.fuel)} (Tesla ${formatMoney(fuel.teslaCost)}, Camry ${formatMoney(fuel.camryCost)})`
+                        : '';
+                }
                 renderHomeAverages(info, periodGrandTotal);
 
                 const isBclFri = isBiWeeklyBclPayday(dateISO);
@@ -2105,6 +2344,7 @@
                 document.getElementById('homeMonthLabel').textContent = monthISO;
                 document.getElementById('homeMonthGrandTotal').textContent = formatMoney(monthGrandTotal);
 
+                renderHomeGoals(monthEntries);
                 document.getElementById('homeMonthFiveMembersGrid').innerHTML = FAMILY_MEMBERS.map(m => {
                     const mSum = monthEntries
                         .filter(e => e.member === m.name)
@@ -2303,6 +2543,7 @@
 
                 document.getElementById('entryFooterDateLabel').textContent = displayDate;
                 document.getElementById('entryGrandTotalDisplay').textContent = formatMoney(grandTotal);
+                updateEntryNet(dateISO, grandTotal);
 
                 document.getElementById('entryFooterMemberBreakdown').innerHTML = FAMILY_MEMBERS.map(m => {
                     const val = memberTotals[m.name] || 0;
@@ -2315,11 +2556,103 @@
                 }).join('');
             }
 
+            function renderHomeGoals(monthEntries) {
+                const goals = appState.goals || { monthly: 0, byMember: {} };
+                const total = monthEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+                const prog = (window.FamilyLogic && FamilyLogic.goalProgress)
+                    ? FamilyLogic.goalProgress(total, goals.monthly)
+                    : { earned: total, goal: 0, pct: 0, set: false, ratio: 0 };
+                const bar = document.getElementById('homeGoalBar');
+                const caption = document.getElementById('homeGoalCaption');
+                const track = document.getElementById('homeGoalBarTrack');
+                if (bar) bar.style.width = `${prog.set ? prog.pct : 0}%`;
+                if (caption) {
+                    caption.textContent = prog.set
+                        ? `${formatMoney(prog.earned)} / ${formatMoney(prog.goal)} · ${Math.round(prog.ratio * 100)}%`
+                        : 'No household goal yet';
+                }
+                if (track) {
+                    track.setAttribute('aria-valuenow', String(Math.round(prog.pct)));
+                    track.setAttribute('aria-label', caption ? caption.textContent : 'Monthly goal');
+                }
+                const input = document.getElementById('homeGoalInput');
+                if (input && document.activeElement !== input) input.value = goals.monthly > 0 ? String(goals.monthly) : '';
+                const box = document.getElementById('homeGoalMembers');
+                if (!box) return;
+                if (!box.dataset.built) {
+                    box.innerHTML = FAMILY_MEMBERS.map(m => `
+                        <div class="space-y-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="text-[11px] font-bold text-slate-300" for="goal-member-${m.order}">${escapeHTML(m.shortName)}</label>
+                                <input type="number" id="goal-member-${m.order}" data-member="${escapeHTML(m.name)}" min="0" step="1" placeholder="optional"
+                                    class="w-24 px-2 py-1 rounded-lg bg-white/10 border border-white/20 text-xs font-extrabold text-white">
+                            </div>
+                            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden"><div id="goal-bar-${m.order}" class="h-1.5 rounded-full bg-emerald-300" style="width:0%"></div></div>
+                            <p id="goal-cap-${m.order}" class="text-[10px] text-slate-400"></p>
+                        </div>`).join('');
+                    box.dataset.built = '1';
+                }
+                FAMILY_MEMBERS.forEach(m => {
+                    const el = document.getElementById(`goal-member-${m.order}`);
+                    const memberGoal = Number(goals.byMember && goals.byMember[m.name]) || 0;
+                    if (el && document.activeElement !== el) el.value = memberGoal > 0 ? String(memberGoal) : '';
+                    const earned = monthEntries.filter(e => e.member === m.name).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+                    const mp = (window.FamilyLogic && FamilyLogic.goalProgress)
+                        ? FamilyLogic.goalProgress(earned, memberGoal)
+                        : { set: false, pct: 0 };
+                    const mb = document.getElementById(`goal-bar-${m.order}`);
+                    const cap = document.getElementById(`goal-cap-${m.order}`);
+                    if (mb) mb.style.width = `${mp.set ? mp.pct : 0}%`;
+                    if (cap) cap.textContent = mp.set ? `${formatMoney(mp.earned)} / ${formatMoney(mp.goal)}` : '';
+                });
+            }
+
+            function handleSaveGoals() {
+                const monthly = Math.max(0, parseFloat(document.getElementById('homeGoalInput')?.value) || 0);
+                const byMember = {};
+                FAMILY_MEMBERS.forEach(m => {
+                    const n = parseFloat(document.getElementById(`goal-member-${m.order}`)?.value);
+                    if (n > 0) byMember[m.name] = Math.round(n * 100) / 100;
+                });
+                appState.goals = { monthly: Math.round(monthly * 100) / 100, byMember };
+                saveToStorage(true);
+                renderHome();
+                showToast(monthly > 0 ? `Monthly goal set to ${formatMoney(monthly)}` : 'Monthly goal cleared');
+            }
+
+            function renderHistoryCharts(monthFilter) {
+                const el = document.getElementById('historyCharts');
+                if (!el || !window.FamilyLogic) return;
+                const entries = getAllEntriesArray();
+                const today = getTodayISO();
+                const trend = FamilyLogic.monthlyTrend(entries, today, 12);
+                const start = monthFilter + '-01';
+                const end = monthFilter + '-31';
+                const byJob = FamilyLogic.groupTotals(entries, 'stream', start, end);
+                const byPerson = FamilyLogic.groupTotals(entries, 'member', start, end);
+                el.innerHTML = `
+                    <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                        <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Monthly trend</h3>
+                        <div class="overflow-x-auto">${FamilyLogic.columnChartSvg(trend, { title: 'Monthly income trend' })}</div>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">By job · ${escapeHTML(monthFilter)}</h3>
+                            <div class="overflow-x-auto">${FamilyLogic.barChartSvg(byJob, { title: 'Income by job', color: '#059669' })}</div>
+                        </div>
+                        <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">By person · ${escapeHTML(monthFilter)}</h3>
+                            <div class="overflow-x-auto">${FamilyLogic.barChartSvg(byPerson, { title: 'Income by person', color: '#4f46e5' })}</div>
+                        </div>
+                    </div>`;
+            }
+
             function renderHistory() {
                 const container = document.getElementById('historyEntriesContainer');
                 if (!container) return;
 
                 const monthFilter = document.getElementById('historyMonthFilter')?.value || (appState.selectedDate || getTodayISO()).slice(0, 7);
+                renderHistoryCharts(monthFilter);
                 const memberFilter = document.getElementById('historyMemberFilter')?.value || 'All';
 
                 const filtered = getAllEntriesArray()
@@ -2347,7 +2680,7 @@
                                     <span class="text-xs font-extrabold text-slate-900">${escapeHTML(formatDisplayDate(e.date))}</span>
                                     <span class="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-extrabold">${escapeHTML(e.member)}</span>
                                     <span class="text-xs font-bold text-slate-700">${escapeHTML(e.stream)}</span>
-                                    ${e.isHourly ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">${e.hours}h × $${e.rate}/hr</span>` : ''}
+                                    ${e.isHourly ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">${e.hours}h × $${e.rate}/hr</span>` : (Number(e.hours) > 0 ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-[10px] font-extrabold">${e.hours}h · ${formatMoney((Number(e.amount) || 0) / Number(e.hours))}/hr</span>` : '')}
                                 </div>
                                 ${e.note ? `<p class="text-[11px] text-slate-500 mt-1 truncate">${escapeHTML(e.note)}</p>` : ''}
                             </div>
@@ -2492,6 +2825,22 @@
                         appState.pendingResetConfirm = true;
                         renderHome();
                     }
+                } else if (action === 'save-goal') {
+                    handleSaveGoals();
+                } else if (action === 'save-vehicles') {
+                    handleSaveVehicles();
+                } else if (action === 'export-csv-all') {
+                    const csv = (window.FamilyLogic && typeof FamilyLogic.entriesToCsv === 'function')
+                        ? FamilyLogic.entriesToCsv(getAllEntriesArray())
+                        : '';
+                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'family-income-all.csv';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    showToast('All entries exported (date, member, stream, hours, amount, notes)');
                 } else if (action === 'export-csv') {
                     const monthFilter = document.getElementById('historyMonthFilter')?.value || '';
                     const memberFilter = document.getElementById('historyMemberFilter')?.value || 'All';
@@ -2540,6 +2889,14 @@
                     appState.hasUnsavedEdits = true;
                     updateHeaderSaveBadge();
                     renderEntryLiveTotals();
+                    if (e.target.dataset.perhour) updateRidePerHour(e.target.dataset.perhour);
+                } else if (role === 'ride-hours') {
+                    appState.hasUnsavedEdits = true;
+                    updateHeaderSaveBadge();
+                    updateRidePerHour(e.target.dataset.amount);
+                } else if (role === 'vehicle-input') {
+                    appState.hasUnsavedEdits = true;
+                    updateHeaderSaveBadge();
                 }
             });
 
@@ -2794,7 +3151,7 @@
             }
 
             function vaIsQuestion(norm) {
-                const hasQ = /\?/.test(norm) || /\b(kitna|kitne|kitni|kitnaa|kitney|how much|how many|total|kya|kyaa|check|missing|miss|ho gayi|ho gai|ho gaye|ho gya|ho gayi thi|hui|hue|show|batao|bata|btao|dikhao|what|whats|what's|summary|earned|earn|kamaya|kamaye|kamai|kamayi|bana|bane|bani|aaye|aaya|aya|aye|mila|mile|mili|did|were|was|tell|report|baki|baaki|pending|entries|completed|complete)\b/.test(norm);
+                const hasQ = /\?/.test(norm) || /\b(kitna|kitne|kitni|kitnaa|kitney|how much|how many|total|kya|kyaa|check|missing|miss|ho gayi|ho gai|ho gaye|ho gya|ho gayi thi|hui|hue|show|batao|bata|btao|dikhao|what|whats|what's|summary|earned|earn|kamaya|kamaye|kamaaya|kamai|kamayi|bana|bane|bani|banaya|banayi|aaye|aaya|aya|aye|mila|mile|mili|did|were|was|tell|report|baki|baaki|pending|entries|completed|complete)\b/.test(norm);
                 const hasLog = /\b(daal|dal|daalo|dalo|daaldo|daldo|add|log|save|likh|likho|likhdo|likh do|jod|jodo|jod do|enter|record|put|note|kar do|kardo|karo|set)\b/.test(norm);
                 const hasUnitQty = new RegExp(`(\\$\\d|\\d+(?:\\.\\d+)?\\s*(?:${VA_UNIT_HOURS.slice(3, -1)}|${VA_UNIT_DOLLARS.slice(3, -1)})\\b)`).test(norm);
                 if (hasLog && hasUnitQty) return false;
@@ -3118,41 +3475,11 @@
             }
 
             function vaAnswerQuestion(q) {
-                const todayISO = getTodayISO();
-                const { start, end } = q.period;
-                const records = getAllEntriesArray()
-                    .filter(e => e.date >= start && e.date <= end)
-                    .filter(e => !q.members.length || q.members.includes(e.member))
-                    .filter(e => !q.streams.length || q.streams.includes(e.stream))
-                    .filter(e => (Number(e.amount) || 0) > 0 || (Number(e.hours) || 0) > 0)
-                    .sort((a, b) => a.date.localeCompare(b.date) || a.member.localeCompare(b.member));
-                const total = vaRound2(records.reduce((s, e) => s + (Number(e.amount) || 0), 0));
-                const hours = records.reduce((s, e) => s + (Number(e.hours) || 0), 0);
-                const byMember = {};
-                const byStream = {};
-                records.forEach(e => {
-                    byMember[e.member] = vaRound2((byMember[e.member] || 0) + e.amount);
-                    byStream[e.stream] = vaRound2((byStream[e.stream] || 0) + e.amount);
-                });
-                let check = null;
-                if (q.weekdayCheck && q.weekday !== null) {
-                    const days = [];
-                    let d = start;
-                    const stop = end < todayISO ? end : todayISO;
-                    while (d <= stop) {
-                        if (parseLocalDate(d).getDay() === q.weekday) days.push(d);
-                        d = shiftDateISO(d, 1);
-                    }
-                    const who = q.members.length ? q.members : FAMILY_MEMBERS.map(m => m.name);
-                    const rows = days.map(day => {
-                        const dayRecs = getAllEntriesArray().filter(e => e.date === day && who.includes(e.member) && (!q.streams.length || q.streams.includes(e.stream)));
-                        const amt = vaRound2(dayRecs.reduce((s, e) => s + (Number(e.amount) || 0), 0));
-                        const status = amt > 0 ? 'logged' : (dayRecs.length ? 'zero' : 'missing');
-                        return { day, amt, status };
-                    });
-                    check = { weekday: q.weekday, who, rows, missing: rows.filter(r => r.status !== 'logged') };
+                // Totals are computed on this device from saved entries (works offline, including Hindi/Hinglish questions).
+                if (window.FamilyLogic && typeof FamilyLogic.answerQuestion === 'function') {
+                    return FamilyLogic.answerQuestion(getAllEntriesArray(), q, getTodayISO());
                 }
-                return { records, total, hours, byMember, byStream, check };
+                return { records: [], total: 0, hours: 0, byMember: {}, byStream: {}, check: null };
             }
 
             // ---------------- Rendering ----------------
@@ -3203,9 +3530,44 @@
                     const dayItems = p.items.map((it, idx) => ({ it, idx })).filter(x => x.it.date === dateISO);
                     const rows = dayItems.map(({ it, idx }) => {
                         const { ex, has } = vaExistingInfo(it);
+                        if (it.op === 'delete') {
+                            const prev = it.previous || {};
+                            const prevAmt = Number(prev.amount != null ? prev.amount : (ex && ex.amount)) || 0;
+                            netChange -= prevAmt;
+                            const prevDetail = typeof prev.hours === 'number' && prev.hours > 0
+                                ? `${formatMoney(prevAmt)} (${vaFmtNum(prev.hours)} hrs)`
+                                : formatMoney(prevAmt);
+                            return `
+                            <div class="flex items-start justify-between gap-3 py-2.5 px-3 rounded-xl bg-rose-50 border border-rose-400" data-va-item="${idx}">
+                                <div class="min-w-0 space-y-1">
+                                    <div class="flex items-center gap-1.5 flex-wrap"><span class="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold">Delete</span>${vaMemberBadge(it.member)}<span class="text-xs font-extrabold text-slate-900">${escapeHTML(it.stream)}</span></div>
+                                    <p class="text-xs font-semibold text-rose-800">Will remove ${escapeHTML(prevDetail)}. Nothing is deleted until you confirm.</p>
+                                </div>
+                                <span class="text-sm font-extrabold text-rose-700 shrink-0">−${formatMoney(prevAmt)}</span>
+                            </div>`;
+                        }
                         const fin = vaFinalValues(it);
+                        const prevAmt = it.op === 'update'
+                            ? (Number((it.previous && it.previous.amount) != null ? it.previous.amount : (has ? ex.amount : 0)) || 0)
+                            : (has ? (Number(ex.amount) || 0) : 0);
                         newTotal += fin.amount;
-                        netChange += fin.amount - (has ? (Number(ex.amount) || 0) : 0);
+                        netChange += fin.amount - prevAmt;
+                        if (it.op === 'update') {
+                            const prev = it.previous || {};
+                            const detail = it.notesHoursOnly
+                                ? `Hours ${vaFmtNum(prev.hours || 0)} → ${vaFmtNum(it.hours)} · amount stays ${formatMoney(it.amount)}`
+                                : (it.isHourly
+                                    ? `${vaFmtNum(prev.hours || 0)} hrs → ${vaFmtNum(fin.hours)} hrs · ${formatMoney(prevAmt)} → ${formatMoney(fin.amount)}`
+                                    : `${formatMoney(prevAmt)} → ${formatMoney(fin.amount)}`);
+                            return `
+                            <div class="flex items-start justify-between gap-3 py-2.5 px-3 rounded-xl bg-amber-50 border border-amber-400" data-va-item="${idx}">
+                                <div class="min-w-0 space-y-1">
+                                    <div class="flex items-center gap-1.5 flex-wrap"><span class="px-1.5 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-extrabold">Change</span>${vaMemberBadge(it.member)}<span class="text-xs font-extrabold text-slate-900">${escapeHTML(it.stream)}</span></div>
+                                    <p class="text-xs font-semibold text-amber-950">${escapeHTML(detail)}</p>
+                                </div>
+                                <span class="text-sm font-extrabold text-amber-800 shrink-0">${formatMoney(fin.amount)}</span>
+                            </div>`;
+                        }
                         if (has) {
                             const exText = typeof ex.hours === 'number' && ex.hours > 0
                                 ? `${formatMoney(ex.amount)} (${vaFmtNum(ex.hours)} hrs × ${formatMoney(ex.rate)}/hr)`
@@ -3252,13 +3614,24 @@
                     </div>` : '';
                 const notesHTML = p.notes.length ? `<div class="space-y-0.5">${p.notes.map(n => `<p class="text-[11px] text-slate-500">ℹ️ ${escapeHTML(n)}</p>`).join('')}</div>` : '';
                 const canSave = p.items.length > 0;
+                if (canSave && appState.activeTab !== 'home') switchTab('home');
+                const hasDelete = p.items.some(it => it.op === 'delete');
+                const hasUpdate = p.items.some(it => it.op === 'update');
+                const isEdit = hasDelete || hasUpdate;
+                const cardTone = hasDelete && !hasUpdate && p.items.every(it => it.op === 'delete')
+                    ? 'border-rose-500 bg-rose-50/50'
+                    : (isEdit ? 'border-amber-500 bg-amber-50/40' : 'border-emerald-500 bg-emerald-50/50');
+                const cardTitle = isEdit ? 'Confirm changes before saving' : 'Confirm Calculation Before Saving';
+                const confirmLabel = isEdit ? 'Confirm changes' : 'Confirm &amp; Save Now';
+                const totalLabel = isEdit ? 'Net change if you confirm' : 'Grand Total of New Entries';
+                const totalShown = isEdit ? netChange : newTotal;
 
                 out.innerHTML = `
-                    <div id="vaPreviewCard" class="rounded-2xl border-2 border-emerald-500 bg-emerald-50/50 p-4 space-y-3">
+                    <div id="vaPreviewCard" class="rounded-2xl border-2 ${cardTone} p-4 space-y-3">
                         <div class="flex items-start gap-2.5">
-                            <span class="w-8 h-8 rounded-xl bg-emerald-600 text-white font-extrabold text-sm flex items-center justify-center shrink-0">✓</span>
+                            <span class="w-8 h-8 rounded-xl ${hasDelete && !hasUpdate ? 'bg-rose-600 text-white' : isEdit ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'} font-extrabold text-sm flex items-center justify-center shrink-0">${isEdit ? '!' : '✓'}</span>
                             <div class="min-w-0">
-                                <h3 class="text-sm font-extrabold text-slate-900">Confirm Calculation Before Saving</h3>
+                                <h3 class="text-sm font-extrabold text-slate-900">${cardTitle}</h3>
                                 <p class="text-[11px] text-slate-500 break-words">You said: “${escapeHTML(p.text)}”</p>
                             </div>
                         </div>
@@ -3269,21 +3642,21 @@
                         ${canSave ? `
                         <div class="rounded-xl bg-slate-900 text-white p-3.5 space-y-1">
                             <div class="flex items-center justify-between gap-2">
-                                <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Grand Total of New Entries</span>
-                                <span id="vaPreviewGrandTotal" class="text-xl font-extrabold text-emerald-400">${formatMoney(newTotal)}</span>
+                                <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">${totalLabel}</span>
+                                <span id="vaPreviewGrandTotal" class="text-xl font-extrabold ${totalShown < 0 ? 'text-rose-300' : 'text-emerald-400'}">${totalShown < 0 ? '−' : ''}${formatMoney(Math.abs(totalShown))}</span>
                             </div>
                             <div class="flex items-center justify-between gap-2 text-[11px] text-slate-300">
-                                <span>${p.items.length} entr${p.items.length === 1 ? 'y' : 'ies'} • change to saved totals</span>
+                                <span>${p.items.length} change${p.items.length === 1 ? '' : 's'} • nothing saved yet</span>
                                 <span id="vaPreviewNetChange" class="font-extrabold">${netChange >= 0 ? '+' : '−'}${formatMoney(Math.abs(netChange))}</span>
                             </div>
                         </div>` : ''}
                         <div class="flex flex-wrap gap-2">
                             ${canSave ? `<button type="button" id="vaConfirmBtn" data-action="va-confirm"
-                                class="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shadow-sm">Confirm &amp; Save Now</button>` : ''}
+                                class="flex-1 sm:flex-none px-5 py-3 rounded-xl ${hasDelete && !hasUpdate ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'} text-white text-sm font-extrabold shadow-sm">${confirmLabel}</button>` : ''}
                             <button type="button" id="vaCancelBtn" data-action="va-cancel"
                                 class="flex-1 sm:flex-none px-5 py-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-sm font-extrabold">${canSave ? 'Cancel' : 'Close'}</button>
                         </div>
-                        <p class="text-[10px] text-slate-500">Nothing has been saved yet. Only “Confirm &amp; Save Now” writes to your data.</p>
+                        <p class="text-[10px] text-slate-500">Nothing has been saved yet. Only “${confirmLabel}” writes to your data. Deletions are shown in red and changes in amber.</p>
                     </div>`;
             }
 
@@ -3392,6 +3765,20 @@
                     return;
                 }
                 vaStopListening();
+                if (window.FamilyLogic && typeof FamilyLogic.parseMutation === 'function') {
+                    const mutation = FamilyLogic.parseMutation(text, {
+                        todayISO: getTodayISO(),
+                        selectedISO: appState.selectedDate || getTodayISO(),
+                        entries: appState.entries,
+                        rates: appState.rates
+                    });
+                    if (mutation) {
+                        vaState.pending = mutation;
+                        vaRenderPreview();
+                        document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                }
                 const norm = vaNormalize(text);
                 if (vaIsQuestion(norm)) {
                     vaState.pending = null;
@@ -3448,36 +3835,52 @@
                 if (!p || !p.items.length) return;
                 let total = 0;
                 const savedDates = new Set();
+                let nDel = 0;
+                let nUp = 0;
+                let nAdd = 0;
                 p.items.forEach(it => {
+                    if (it.op === 'delete') {
+                        delete appState.entries[makeCanonicalKey(it.date, it.member, it.stream)];
+                        savedDates.add(it.date);
+                        nDel++;
+                        return;
+                    }
                     const { ex } = vaExistingInfo(it);
                     const fin = vaFinalValues(it);
                     if (it.isHourly) appState.rates[it.member] = it.rate;
+                    const hoursToStore = it.isHourly ? fin.hours : (Number(it.keepHours) > 0 ? it.keepHours : fin.hours);
                     upsertCanonicalLog({
                         date: it.date,
                         member: it.member,
                         stream: it.stream,
                         amount: fin.amount,
-                        hours: fin.hours,
+                        hours: hoursToStore,
                         rate: fin.rate,
                         isHourly: it.isHourly,
                         note: ex ? undefined : 'Added via Voice & Smart Assistant'
                     });
                     total += fin.amount;
                     savedDates.add(it.date);
+                    if (it.op === 'update') nUp++;
+                    else nAdd++;
                 });
                 saveToStorage(true);
                 prefillInputsForDate(appState.selectedDate);
                 renderAll();
-                const count = p.items.length;
                 vaState.pending = null;
                 const dateList = [...savedDates].sort();
                 const jumpBtns = dateList.filter(d => d !== appState.selectedDate).map(d =>
                     `<button type="button" data-action="set-date" data-date="${d}" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold">View ${escapeHTML(parseLocalDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }))} →</button>`
                 ).join(' ');
-                vaShowMessage(`<p class="font-extrabold">✅ Saved ${count} entr${count === 1 ? 'y' : 'ies'} • ${formatMoney(total)} on ${dateList.map(d => escapeHTML(formatDisplayDate(d))).join(', ')}</p>${jumpBtns ? `<div class="flex flex-wrap gap-1.5">${jumpBtns}</div>` : ''}`, 'ok');
+                const bits = [];
+                if (nAdd) bits.push(`saved ${nAdd}`);
+                if (nUp) bits.push(`changed ${nUp}`);
+                if (nDel) bits.push(`deleted ${nDel}`);
+                const summary = bits.join(', ') || 'updated';
+                vaShowMessage(`<p class="font-extrabold">✅ ${escapeHTML(summary)} • ${formatMoney(total)} on ${dateList.map(d => escapeHTML(formatDisplayDate(d))).join(', ')}</p>${jumpBtns ? `<div class="flex flex-wrap gap-1.5">${jumpBtns}</div>` : ''}`, 'ok');
                 const input = document.getElementById('vaInput');
                 if (input) input.value = '';
-                showToast(`Assistant saved ${count} entr${count === 1 ? 'y' : 'ies'} • ${formatMoney(total)} ✓`);
+                showToast(`Assistant ${summary} ✓`);
             }
 
             // ---------------- Speech (Web Speech API) ----------------
@@ -3489,22 +3892,49 @@
                 el.textContent = msg;
             }
 
-            function vaUpdateMicBtn() {
-                const btn = document.getElementById('vaMicBtn');
-                if (!btn) return;
-                const base = 'px-4 py-2.5 rounded-xl text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap';
-                if (vaState.thinking) {
-                    btn.textContent = '⏳ Thinking…';
-                    btn.disabled = true;
-                    btn.className = `${base} bg-slate-500 animate-pulse`;
-                    return;
+            function vaTickListen() {
+                const el = document.getElementById('vaListenTimer');
+                if (!el) return;
+                const start = vaState.recStartedAt || vaState.listenStartedAt || Date.now();
+                const sec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+                el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+            }
+
+            function vaSyncListenPanel() {
+                const panel = document.getElementById('vaListenPanel');
+                if (!panel) return;
+                const open = Boolean(vaState.recording || vaState.listening || vaState.thinking);
+                panel.classList.toggle('hidden', !open);
+                const title = document.getElementById('vaListenTitle');
+                const hint = document.getElementById('vaListenHint');
+                if (title) title.textContent = vaState.thinking ? 'Thinking' : 'Listening';
+                if (hint) hint.textContent = vaState.thinking
+                    ? 'Turning that into entries. Nothing is saved yet.'
+                    : 'Speak English, Hindi, or Hinglish. Tap Stop when you are done (30 seconds max).';
+                if (open && !vaState.listenTicker) {
+                    if (!vaState.listenStartedAt) vaState.listenStartedAt = Date.now();
+                    vaTickListen();
+                    vaState.listenTicker = setInterval(vaTickListen, 250);
                 }
-                btn.disabled = false;
-                const active = vaState.recording || vaState.listening;
-                btn.textContent = active ? '⏹ Stop' : '🎤 Speak';
-                btn.className = active
-                    ? `${base} bg-rose-600 hover:bg-rose-700 animate-pulse`
-                    : `${base} bg-slate-900 hover:bg-slate-800`;
+                if (!open && vaState.listenTicker) {
+                    clearInterval(vaState.listenTicker);
+                    vaState.listenTicker = null;
+                    vaState.listenStartedAt = 0;
+                }
+            }
+
+            function vaUpdateMicBtn() {
+                const btn = document.getElementById('vaFab');
+                if (btn) {
+                    const active = vaState.recording || vaState.listening;
+                    btn.disabled = Boolean(vaState.thinking);
+                    btn.textContent = vaState.thinking ? '…' : (active ? '⏹' : '🎤');
+                    btn.setAttribute('aria-label', active ? 'Stop listening' : 'Speak');
+                    btn.className = active
+                        ? 'w-14 h-14 rounded-full bg-rose-600 text-white text-xl font-extrabold shadow-lg va-pulse'
+                        : 'w-14 h-14 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-2xl shadow-lg';
+                }
+                vaSyncListenPanel();
             }
 
             function vaStopListening() {
@@ -3539,8 +3969,9 @@
                 let finalText = '';
                 rec.onstart = () => {
                     vaState.listening = true;
+                    vaState.listenStartedAt = Date.now();
                     vaUpdateMicBtn();
-                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when done, then Check / Ask.', 'live');
+                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when done.', 'live');
                 };
                 rec.onresult = (ev) => {
                     let interim = '';
@@ -3802,12 +4233,81 @@
                 vaApplyAiResult(result.data, '');
             }
 
+            function vaMutationContext() {
+                return {
+                    todayISO: getTodayISO(),
+                    selectedISO: appState.selectedDate || getTodayISO(),
+                    entries: appState.entries,
+                    rates: appState.rates
+                };
+            }
+
+            // Gemini edit/delete ops -> the same confirm card as typed commands. Nothing is saved here.
+            function vaMapAiOps(res, defaultISO) {
+                const result = { kind: 'mutate', text: String((res && res.transcript) || '').trim(), items: [], errors: [], notes: [], ai: true };
+                const list = Array.isArray(res && res.ops) ? res.ops : [];
+                list.forEach(op => {
+                    if (!op || (op.op !== 'delete' && op.op !== 'update')) return;
+                    const date = vaIsValidISO(op.date) ? op.date : defaultISO;
+                    const ex = getCanonicalEntry(date, op.member, op.stream);
+                    const has = Boolean(ex) && ((Number(ex.amount) || 0) > 0 || (Number(ex.hours) || 0) > 0);
+                    if (!has) {
+                        result.errors.push(op.op === 'delete'
+                            ? `No saved ${op.member} • ${op.stream} on ${date} to delete.`
+                            : `No saved ${op.member} • ${op.stream} on ${date} to change. Nothing was saved.`);
+                        return;
+                    }
+                    if (op.op === 'delete') {
+                        result.items.push({
+                            op: 'delete', date, dateLabel: 'what you said', member: op.member, stream: op.stream,
+                            isHourly: Boolean(ex.isHourly),
+                            previous: { amount: Number(ex.amount) || 0, hours: ex.hours, rate: ex.rate },
+                            amount: 0, mode: 'replace'
+                        });
+                        return;
+                    }
+                    const mapped = vaMapAiEntries({ entries: [Object.assign({}, op, { date })], notes: '', dropped: [] }, defaultISO);
+                    if (!mapped.items.length) { mapped.errors.forEach(e => result.errors.push(e)); return; }
+                    const it = mapped.items[0];
+                    it.op = 'update';
+                    it.previous = { amount: Number(ex.amount) || 0, hours: ex.hours, rate: ex.rate, isHourly: Boolean(ex.isHourly) };
+                    if (!it.isHourly && Number(ex.hours) > 0) it.keepHours = Number(ex.hours);
+                    result.items.push(it);
+                });
+                (Array.isArray(res && res.dropped) ? res.dropped : []).forEach(d => result.errors.push(String(d)));
+                if (res && typeof res.notes === 'string' && res.notes.trim()) result.notes.push(res.notes.trim());
+                if (!result.items.length && !result.errors.length) result.errors.push('No changes to confirm.');
+                return result;
+            }
+
             // Show a successful voiceParse reply. Nothing is saved here — the Confirm screen does that.
             function vaApplyAiResult(data, fallbackText) {
                 const input = document.getElementById('vaInput');
-                const transcript = String(data.transcript || fallbackText || '').trim();
+                const transcript = String((data && data.transcript) || fallbackText || '').trim();
                 if (input && transcript) input.value = transcript;
+                if (transcript && window.FamilyLogic && typeof FamilyLogic.parseMutation === 'function') {
+                    const mutation = FamilyLogic.parseMutation(transcript, vaMutationContext());
+                    if (mutation) {
+                        vaSetMicStatus('Got it — check the changes below, then tap Confirm. Nothing is saved yet.', 'info');
+                        vaState.pending = mutation;
+                        vaRenderPreview();
+                        document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        return;
+                    }
+                }
+                if (data && data.intent === 'question') {
+                    vaSetMicStatus(transcript ? ('Heard: “' + transcript + '” — checking it…') : 'Checking that question…', 'info');
+                    vaRun({ skipAi: true });
+                    return;
+                }
                 const defaultISO = appState.selectedDate || getTodayISO();
+                if (data && Array.isArray(data.ops) && data.ops.length) {
+                    vaSetMicStatus('Got it — check the changes below, then tap Confirm. Nothing is saved yet.', 'info');
+                    vaState.pending = vaMapAiOps(data, defaultISO);
+                    vaRenderPreview();
+                    document.getElementById('vaOutput')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    return;
+                }
                 const mapped = vaMapAiEntries(data, defaultISO);
                 if (!mapped.text) mapped.text = transcript;
                 if (mapped.items.length || (mapped.errors.length && !transcript)) {
@@ -3856,6 +4356,21 @@
                     vaState.pending = null;
                     if (hadPending) vaShowMessage('Cancelled — nothing was saved.', 'info');
                     else { const out = document.getElementById('vaOutput'); if (out) out.innerHTML = ''; }
+                } else if (action === 'va-listen-cancel') {
+                    vaAbortVoice();
+                    vaSetMicStatus('Cancelled — nothing was saved.', 'info');
+                    vaSyncListenPanel();
+                } else if (action === 'va-examples') {
+                    document.getElementById('vaExamplesSheet')?.classList.remove('hidden');
+                } else if (action === 'va-examples-close') {
+                    document.getElementById('vaExamplesSheet')?.classList.add('hidden');
+                } else if (action === 'va-example') {
+                    const input = document.getElementById('vaInput');
+                    if (input) input.value = btn.dataset.text || '';
+                    document.getElementById('vaExamplesSheet')?.classList.add('hidden');
+                    if (appState.activeTab !== 'home') switchTab('home');
+                    vaSetMicStatus('Example filled in — tap Check / Ask.', 'info');
+                    document.getElementById('vaInput')?.focus();
                 } else if (action === 'va-confirm') {
                     vaConfirmSave();
                 } else if (action === 'va-set-mode') {
@@ -4037,7 +4552,34 @@
                     ratesUpdatedAt = ltsR;
                 }
 
-                return { state: { version: 1, rates: Object.assign({}, rates), ratesUpdatedAt, entries: out, completedDates }, report };
+                const vPick = syncPickStamp(
+                    local && local.vehicles,
+                    (local && local.vehiclesUpdatedAt) || 0,
+                    remote && remote.vehicles,
+                    (remote && remote.vehiclesUpdatedAt) || 0,
+                    base && base.vehicles
+                );
+                const gPick = syncPickStamp(
+                    local && local.goals,
+                    (local && local.goalsUpdatedAt) || 0,
+                    remote && remote.goals,
+                    (remote && remote.goalsUpdatedAt) || 0,
+                    base && base.goals
+                );
+                return { state: { version: 1, rates: Object.assign({}, rates), ratesUpdatedAt, entries: out, completedDates, vehicles: vPick.value, vehiclesUpdatedAt: vPick.ts, goals: gPick.value, goalsUpdatedAt: gPick.ts }, report };
+            }
+
+            function syncPickStamp(localVal, localTs, remoteVal, remoteTs, baseVal) {
+                const l = localVal && typeof localVal === 'object' ? localVal : {};
+                const r = remoteVal && typeof remoteVal === 'object' ? remoteVal : null;
+                if (!r) return { value: l, ts: localTs || 0 };
+                const sameL = baseVal && JSON.stringify(l) === JSON.stringify(baseVal);
+                const sameR = baseVal && JSON.stringify(r) === JSON.stringify(baseVal);
+                if (sameL && !sameR) return { value: r, ts: remoteTs || 0 };
+                if (sameR && !sameL) return { value: l, ts: localTs || 0 };
+                if ((remoteTs || 0) > (localTs || 0)) return { value: r, ts: remoteTs || 0 };
+                if ((localTs || 0) > (remoteTs || 0)) return { value: l, ts: localTs || 0 };
+                return { value: Object.keys(l).length ? l : r, ts: localTs || remoteTs || 0 };
             }
 
             function syncCanon(s) {
@@ -4047,7 +4589,9 @@
                 return JSON.stringify([
                     Object.keys(e).sort().map(k => [k, syncSig(e[k])]),
                     Object.keys(c).sort(),
-                    s.rates || {}
+                    s.rates || {},
+                    s.vehicles || {},
+                    s.goals || {}
                 ]);
             }
 
@@ -4058,7 +4602,11 @@
                     rates: Object.assign({}, appState.rates),
                     ratesUpdatedAt: meta.ratesUpdatedAt || 0,
                     entries: appState.entries,
-                    completedDates: appState.completedDates
+                    completedDates: appState.completedDates,
+                    vehicles: appState.vehicles || {},
+                    vehiclesUpdatedAt: meta.vehiclesUpdatedAt || 0,
+                    goals: appState.goals || {},
+                    goalsUpdatedAt: meta.goalsUpdatedAt || 0
                 };
             }
 
@@ -4068,10 +4616,19 @@
                 if (m.rates && typeof m.rates === 'object') {
                     ['Aditya', 'Neha'].forEach(n => { if (typeof m.rates[n] === 'number' && m.rates[n] > 0) appState.rates[n] = m.rates[n]; });
                 }
-                syncSetMeta({ ratesUpdatedAt: m.ratesUpdatedAt || 0, lastRatesJSON: JSON.stringify(appState.rates) });
+                appState.vehicles = JSON.parse(JSON.stringify(m.vehicles || {}));
+                if (m.goals && typeof m.goals === 'object') appState.goals = JSON.parse(JSON.stringify(m.goals));
+                syncSetMeta({
+                    ratesUpdatedAt: m.ratesUpdatedAt || 0,
+                    lastRatesJSON: JSON.stringify(appState.rates),
+                    vehiclesUpdatedAt: m.vehiclesUpdatedAt || 0,
+                    lastVehiclesJSON: JSON.stringify(appState.vehicles || {}),
+                    goalsUpdatedAt: m.goalsUpdatedAt || 0,
+                    lastGoalsJSON: JSON.stringify(appState.goals || {})
+                });
                 // Same payload/keys as saveToStorage(), written without touching the unsaved-edits flag
                 try {
-                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, lastSavedAt: new Date().toISOString() });
+                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, vehicles: appState.vehicles || {}, goals: appState.goals || {}, lastSavedAt: new Date().toISOString() });
                     localStorage.setItem(STORAGE_KEY, payload);
                     localStorage.setItem(BACKUP_STORAGE_KEY, payload);
                 } catch (err) {
@@ -4185,6 +4742,14 @@
                 const ratesJSON = JSON.stringify(appState.rates);
                 if (meta.lastRatesJSON === undefined) syncSetMeta({ lastRatesJSON: ratesJSON });
                 else if (meta.lastRatesJSON !== ratesJSON) syncSetMeta({ lastRatesJSON: ratesJSON, ratesUpdatedAt: Date.now() });
+                const vehiclesJSON = JSON.stringify(appState.vehicles || {});
+                const fresh = syncGetMeta();
+                if (fresh.lastVehiclesJSON === undefined) syncSetMeta({ lastVehiclesJSON: vehiclesJSON });
+                else if (fresh.lastVehiclesJSON !== vehiclesJSON) syncSetMeta({ lastVehiclesJSON: vehiclesJSON, vehiclesUpdatedAt: Date.now() });
+                const goalsJSON = JSON.stringify(appState.goals || {});
+                const freshGoals = syncGetMeta();
+                if (freshGoals.lastGoalsJSON === undefined) syncSetMeta({ lastGoalsJSON: goalsJSON });
+                else if (freshGoals.lastGoalsJSON !== goalsJSON) syncSetMeta({ lastGoalsJSON: goalsJSON, goalsUpdatedAt: Date.now() });
                 if (!syncGetConfig()) return;
                 syncSetMeta({ pending: true });
                 if (!syncState.inFlight) syncSetStatus('pending');
@@ -4298,7 +4863,92 @@
                 const p = document.getElementById('syncPanel');
                 if (!p) return;
                 p.classList.toggle('hidden', !open);
-                if (open) { syncFillPanelFields(); syncSetStatus(syncState.status); }
+                if (open) { syncFillPanelFields(); syncSetStatus(syncState.status); pushRefreshStatus(); }
+            }
+
+            function pushB64ToUint8(s) {
+                let str = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+                while (str.length % 4) str += '=';
+                const bin = atob(str);
+                const out = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+                return out;
+            }
+
+            function pushSetStatus(text) {
+                const el = document.getElementById('pushStatusText');
+                if (el) el.textContent = text;
+            }
+
+            async function pushRefreshStatus() {
+                if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+                    pushSetStatus('This browser cannot receive web push. ntfy reminders still work.');
+                    return;
+                }
+                try {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.getSubscription();
+                    if (sub) pushSetStatus('This phone is subscribed. Reminders can show up as app notifications.');
+                    else if (Notification.permission === 'denied') pushSetStatus('Notifications are blocked. Allow them in Chrome site settings, then try again.');
+                    else pushSetStatus(syncGetConfig() ? 'Not subscribed on this phone yet.' : 'Connect Cloud Sync first, then enable notifications.');
+                } catch (err) {
+                    pushSetStatus('Could not check the notification subscription.');
+                }
+            }
+
+            async function pushEnable() {
+                const cfg = syncGetConfig();
+                if (!cfg) { pushSetStatus('Connect Cloud Sync first (the same key the app already uses).'); return; }
+                if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+                    pushSetStatus('This browser cannot receive web push. ntfy reminders still work.');
+                    return;
+                }
+                let perm;
+                try { perm = await Notification.requestPermission(); } catch (err) { perm = 'denied'; }
+                if (perm !== 'granted') { pushSetStatus('Permission was not granted.'); return; }
+                pushSetStatus('Asking the sync script for the notification key…');
+                let info;
+                try { info = await syncRequest(cfg, { action: 'pushConfig' }); }
+                catch (err) { pushSetStatus(err && err.message ? err.message : 'Could not reach the sync script.'); return; }
+                if (!info || !info.publicKey) {
+                    pushSetStatus('Web push is not set up on the script yet (VAPID keys). ntfy still sends reminders.');
+                    return;
+                }
+                try {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.subscribe({
+                        userVisibleOnly: true,
+                        applicationServerKey: pushB64ToUint8(info.publicKey)
+                    });
+                    const json = sub.toJSON();
+                    await syncRequest(cfg, {
+                        action: 'pushSubscribe',
+                        subscription: { endpoint: json.endpoint, keys: json.keys || {} },
+                        device: syncGetMeta().deviceId
+                    });
+                    pushSetStatus('Notifications on for this phone. A reminder will show “Open the app to log income” until you confirm it, then you can set NTFY_FALLBACK to off.');
+                    showToast('Notifications enabled on this phone');
+                } catch (err) {
+                    pushSetStatus('Could not subscribe. Install the app from the Chrome menu, open the home-screen icon, and try again.');
+                }
+            }
+
+            async function pushDisable() {
+                const cfg = syncGetConfig();
+                let endpoint = '';
+                try {
+                    const reg = await navigator.serviceWorker.ready;
+                    const sub = await reg.pushManager.getSubscription();
+                    if (sub) {
+                        endpoint = sub.endpoint;
+                        await sub.unsubscribe();
+                    }
+                } catch (err) { /* still tell the server if we have an endpoint */ }
+                if (cfg && endpoint) {
+                    try { await syncRequest(cfg, { action: 'pushUnsubscribe', endpoint }); } catch (err) {}
+                }
+                pushSetStatus('Notifications are off on this phone. ntfy reminders are unchanged.');
+                showToast('Notifications turned off on this phone');
             }
             function syncStartPolling() {
                 clearInterval(syncState.pollTimer);
@@ -4312,6 +4962,8 @@
                 if (!btn) return;
                 const a = btn.dataset.action;
                 if (a === 'sync-open') syncOpenPanel(true);
+                else if (a === 'push-enable') pushEnable();
+                else if (a === 'push-disable') pushDisable();
                 else if (a === 'sync-close') syncOpenPanel(false);
                 else if (a === 'sync-now') { syncState.detail = ''; syncNow('manual'); }
                 else if (a === 'sync-connect-code') {
