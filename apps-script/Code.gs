@@ -657,7 +657,8 @@ function installReminderTriggers() {
   ScriptApp.newTrigger('reminderMorning').timeBased().everyDays(1).atHour(11).nearMinute(0).inTimezone(REMINDER_TZ).create();
   // Monday ~8:00 America/Vancouver. Clock triggers fire within about ±15 minutes.
   ScriptApp.newTrigger('reminderWeekly').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8).nearMinute(0).inTimezone(REMINDER_TZ).create();
-  var msg = 'Reminders installed: removed ' + removed + ' old trigger(s); created reminderNightly 21:30, reminderFollowup 23:00, reminderMorning 11:00, reminderWeekly Monday 08:00 (' + REMINDER_TZ + '). NTFY_TOPIC was not changed.';
+  installBackupTrigger_();
+  var msg = 'Reminders installed: removed ' + removed + ' old trigger(s); created reminderNightly 21:30, reminderFollowup 23:00, reminderMorning 11:00, reminderWeekly Monday 08:00, backupStateDaily 03:00 (' + REMINDER_TZ + '). NTFY_TOPIC was not changed.';
   Logger.log(msg);
   return msg;
 }
@@ -839,4 +840,90 @@ function weeklySummaryText_(state, todayIso) {
   });
   lines.push('Grand total: ' + weeklyMoney_(grand));
   return lines.join('\n');
+}
+
+// =====================================================================
+// Daily Drive backup of the state JSON (keeps the last BACKUP_KEEP files)
+// =====================================================================
+// Uses the narrow drive.file scope: the script can only see files it created.
+// Run installReminderTriggers() (or installBackupTrigger()) once after pasting.
+// DRIVE_BACKUP_FOLDER_ID is stored when the folder is created. Do not hard-code an id.
+
+var BACKUP_HANDLER = 'backupStateDaily';
+var BACKUP_KEEP = 60;
+var BACKUP_FOLDER_NAME = 'Family Income Backups';
+
+function installBackupTrigger_() {
+  var existing = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === BACKUP_HANDLER) ScriptApp.deleteTrigger(existing[i]);
+  }
+  ScriptApp.newTrigger(BACKUP_HANDLER).timeBased().everyDays(1).atHour(3).nearMinute(0).inTimezone(REMINDER_TZ).create();
+}
+
+/** Editor helper: install only the daily backup trigger (also done by installReminderTriggers). */
+function installBackupTrigger() {
+  installBackupTrigger_();
+  var msg = 'Daily backup installed: backupStateDaily around 03:00 ' + REMINDER_TZ + '. Keeps the last ' + BACKUP_KEEP + ' JSON files. Folder id is stored in Script Property DRIVE_BACKUP_FOLDER_ID.';
+  Logger.log(msg);
+  return msg;
+}
+
+function backupFileName_(stamp) {
+  return 'family-income-' + stamp + '.json';
+}
+
+/** Names are family-income-YYYY-MM-DDTHHmmss.json. Returns the oldest names to trash. Pure. */
+function backupNamesToTrash_(names, keep) {
+  var mine = (names || []).filter(function (n) { return /^family-income-\d{4}-\d{2}-\d{2}T\d{6}\.json$/.test(String(n)); });
+  mine.sort();
+  var limit = keep > 0 ? keep : BACKUP_KEEP;
+  if (mine.length <= limit) return [];
+  return mine.slice(0, mine.length - limit);
+}
+
+function backupFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = String(props.getProperty('DRIVE_BACKUP_FOLDER_ID') || '').trim();
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (err) { /* create a new one */ }
+  }
+  var folder = DriveApp.createFolder(BACKUP_FOLDER_NAME);
+  props.setProperty('DRIVE_BACKUP_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+function backupTrimFolder_(folder) {
+  var names = [];
+  var byName = {};
+  var it = folder.getFiles();
+  while (it.hasNext()) {
+    var file = it.next();
+    var name = String(file.getName());
+    names.push(name);
+    if (!byName[name]) byName[name] = [];
+    byName[name].push(file);
+  }
+  backupNamesToTrash_(names, BACKUP_KEEP).forEach(function (name) {
+    (byName[name] || []).forEach(function (file) { file.setTrashed(true); });
+  });
+}
+
+/** Time trigger: write the current state JSON into Drive. Does not change the sheet. */
+function backupStateDaily() {
+  var cur = readState_();
+  var stamp = Utilities.formatDate(new Date(), REMINDER_TZ, "yyyy-MM-dd'T'HHmmss");
+  var name = backupFileName_(stamp);
+  var payload = JSON.stringify({
+    rev: cur.rev,
+    updatedAt: cur.updatedAt,
+    exportedAt: stamp,
+    state: cur.state || { entries: {} }
+  });
+  var folder = backupFolder_();
+  folder.createFile(name, payload, MimeType.PLAIN_TEXT);
+  backupTrimFolder_(folder);
+  var out = { ok: true, name: name };
+  Logger.log(JSON.stringify(out));
+  return out;
 }

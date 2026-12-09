@@ -113,7 +113,10 @@ describe('installReminderTriggers', () => {
     assert.equal(weekly.spec.hour, 8);
     assert.equal(weekly.spec.minute, 0);
     assert.equal(weekly.spec.tz, 'America/Vancouver');
-    assert.equal(box.created.length, 4);
+    assert.equal(box.created.length, 5);
+    const backup = box.created.find((t) => t.handler === 'backupStateDaily');
+    assert.ok(backup);
+    assert.equal(backup.spec.hour, 3);
   });
 
   it('is idempotent: a second run deletes the triggers it would recreate', () => {

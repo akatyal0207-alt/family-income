@@ -244,6 +244,10 @@
                             class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-extrabold transition">
                             Copy Summary
                         </button>
+                        <button type="button" data-action="export-csv-all"
+                            class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold transition">
+                            Export CSV
+                        </button>
                         <button type="button" data-action="whatsapp-home-summary"
                             class="px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 text-xs font-extrabold transition">
                             WhatsApp
@@ -799,9 +803,13 @@
                         class="px-3.5 py-2.5 rounded-xl bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-900 border border-fuchsia-200 text-xs font-extrabold shadow-sm">
                         Sync / Restore All Data
                     </button>
-                    <button type="button" data-action="export-csv"
+                    <button type="button" data-action="export-csv-all"
                         class="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-sm">
-                        Export CSV
+                        Export all CSV
+                    </button>
+                    <button type="button" data-action="export-csv"
+                        class="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-extrabold shadow-sm">
+                        Export this view
                     </button>
                     <button type="button" data-action="share-whatsapp"
                         class="px-3.5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 text-xs font-extrabold shadow-sm">
@@ -2511,6 +2519,18 @@
                         appState.pendingResetConfirm = true;
                         renderHome();
                     }
+                } else if (action === 'export-csv-all') {
+                    const csv = (window.FamilyLogic && typeof FamilyLogic.entriesToCsv === 'function')
+                        ? FamilyLogic.entriesToCsv(getAllEntriesArray())
+                        : '';
+                    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'family-income-all.csv';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    showToast('All entries exported (date, member, stream, hours, amount, notes)');
                 } else if (action === 'export-csv') {
                     const monthFilter = document.getElementById('historyMonthFilter')?.value || '';
                     const memberFilter = document.getElementById('historyMemberFilter')?.value || 'All';
