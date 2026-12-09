@@ -49,4 +49,20 @@ describe('in-app questions', () => {
     const uberOnly = a.records.reduce((s, r) => s + r.amount, 0);
     assert.equal(Math.round(uberOnly * 100), Math.round(a.total * 100));
   });
+
+  it('sync merge keeps vehicle costs when the other device has none', () => {
+    const day = { tesla: { kwh: 12, cost: 1.8 }, camry: { liters: 20, cost: 35 } };
+    const local = {
+      entries: {},
+      vehicles: { '2026-12-09': day },
+      vehiclesUpdatedAt: 5,
+      rates: { Aditya: 26, Neha: 26 },
+      completedDates: {},
+    };
+    const remote = { entries: {}, rates: { Aditya: 26, Neha: 26 }, completedDates: {} };
+    const merged = window.FamilySync.merge(local, null, remote);
+    assert.equal(merged.state.vehicles['2026-12-09'].tesla.kwh, 12);
+    assert.equal(merged.state.vehicles['2026-12-09'].camry.liters, 20);
+    assert.equal(merged.state.vehicles['2026-12-09'].camry.cost, 35);
+  });
 });

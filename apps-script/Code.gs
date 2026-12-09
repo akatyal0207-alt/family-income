@@ -92,6 +92,10 @@ function handle_(body) {
       if (count === 0 && meta.entryCount > 0) {
         return { ok: false, error: 'refusing to replace non-empty data with empty data', rev: meta.rev };
       }
+      // Older apps omit keys they don't know about. Keep those so a phone that
+      // hasn't updated yet cannot wipe vehicles or goals on the next sync.
+      var previous = readState_().state;
+      preserveOmittedKeys_(state, previous, ['vehicles', 'vehiclesUpdatedAt', 'goals', 'goalsUpdatedAt']);
       var text = JSON.stringify(state);
       var rev = meta.rev + 1;
       var now = new Date().toISOString();
@@ -242,6 +246,16 @@ function restoreRevision(rev) {
     }
   }
   throw new Error('Revision ' + rev + ' not found in History');
+}
+
+function preserveOmittedKeys_(incoming, previous, keys) {
+  if (!incoming || !previous || typeof previous !== 'object') return incoming;
+  keys.forEach(function (k) {
+    if (!Object.prototype.hasOwnProperty.call(incoming, k) && Object.prototype.hasOwnProperty.call(previous, k)) {
+      incoming[k] = previous[k];
+    }
+  });
+  return incoming;
 }
 
 function json_(obj) {

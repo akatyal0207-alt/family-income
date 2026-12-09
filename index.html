@@ -324,6 +324,7 @@
                             <div class="lg:text-right">
                                 <span id="homePeriodTotalLabel" class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">Selected Day Total</span>
                                 <span id="homeSelectedDayGrandTotal" class="text-2xl sm:text-3xl font-extrabold text-emerald-600">$0.00</span>
+                                <span id="homeNetAfterFuel" class="block text-[11px] font-bold text-slate-500"></span>
                             </div>
                             <button type="button" data-action="open-daily-entry-selected"
                                 class="px-4 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition shrink-0">
@@ -759,6 +760,49 @@
                 </div>
             </div>
 
+            <!-- VEHICLE COSTS (optional) -->
+            <div id="cardVehicles" class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+                <div>
+                    <h3 class="text-base font-extrabold text-slate-900">Vehicle costs <span class="text-xs font-semibold text-slate-500">optional</span></h3>
+                    <p class="text-xs text-slate-500">Tesla Model Y electricity and Toyota Camry gas for this day. Net is the day's income minus these costs. Leave a field blank to skip it.</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="p-3 rounded-xl bg-sky-50 border border-sky-200 space-y-2">
+                        <p class="text-xs font-extrabold text-sky-950">Tesla Model Y · electricity</p>
+                        <div class="flex gap-2">
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">kWh
+                                <input type="number" id="input-tesla-kwh" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-sky-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">Cost $
+                                <input type="number" id="input-tesla-cost" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-sky-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                        </div>
+                    </div>
+                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                        <p class="text-xs font-extrabold text-amber-950">Toyota Camry · gas</p>
+                        <div class="flex gap-2">
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">Liters
+                                <input type="number" id="input-camry-liters" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                            <label class="flex-1 text-[10px] font-extrabold text-slate-500">Cost $
+                                <input type="number" id="input-camry-cost" data-role="vehicle-input" min="0" step="0.01" placeholder="0"
+                                    class="mt-1 w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white text-sm font-extrabold text-slate-900">
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p id="entryNetAfterFuel" class="text-sm font-extrabold text-slate-800">Net after fuel $0.00</p>
+                    <button type="button" data-action="save-vehicles"
+                        class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">
+                        Save vehicle costs
+                    </button>
+                </div>
+            </div>
+
             <!-- BOTTOM GRAND TOTAL SUMMARY BAR & SAVE & MARK DAY COMPLETED -->
             <div class="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 border border-slate-800 shadow-lg space-y-4">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
@@ -838,6 +882,8 @@
                     </select>
                 </div>
             </div>
+
+            <div id="historyCharts" class="space-y-4"></div>
 
             <div id="historyEntriesContainer" class="space-y-4"></div>
         </section>
@@ -1059,7 +1105,8 @@
                 completedDates: {},
                 showOffSchedule: false,
                 pendingDeleteKey: null,
-                pendingResetConfirm: false
+                pendingResetConfirm: false,
+                vehicles: {}
             };
 
             let toastTimeout = null;
@@ -1270,6 +1317,9 @@
                     if (parsed.completedDates && typeof parsed.completedDates === 'object') {
                         appState.completedDates = parsed.completedDates;
                     }
+                    if (parsed.vehicles && typeof parsed.vehicles === 'object') {
+                        appState.vehicles = parsed.vehicles;
+                    }
                 } catch (err) {
                     console.warn('Could not load state from localStorage:', err);
                 }
@@ -1281,6 +1331,7 @@
                         rates: appState.rates,
                         entries: appState.entries,
                         completedDates: appState.completedDates,
+                        vehicles: appState.vehicles || {},
                         lastSavedAt: new Date().toISOString()
                     });
                     localStorage.setItem(STORAGE_KEY, payload);
@@ -1340,11 +1391,14 @@
 
                 ADITYA_DAILY_STREAMS.forEach(s => {
                     const val = Math.max(0, parseFloat(document.getElementById(s.inputId)?.value) || 0);
+                    const hoursEl = document.getElementById(`${s.inputId}-hours`);
+                    const hours = hoursEl ? parseFloat(hoursEl.value) : undefined;
                     upsertCanonicalLog({
                         date: dateISO,
                         member: 'Aditya',
                         stream: s.stream,
                         amount: val,
+                        hours: hoursEl ? hours : undefined,
                         isHourly: false
                     });
                 });
@@ -1550,18 +1604,28 @@
             function buildAdityaDollarRows() {
                 const container = document.getElementById('adityaDollarStreamsContainer');
                 if (!container) return;
-                container.innerHTML = ADITYA_DAILY_STREAMS.map(s => `
+                container.innerHTML = ADITYA_DAILY_STREAMS.map(s => {
+                    const ride = s.stream === 'Uber' || s.stream === 'Lyft';
+                    return `
                     <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2 flex-wrap">
                             <span class="text-xs sm:text-sm font-extrabold text-slate-900">${escapeHTML(s.stream)}</span>
                             <span id="${s.pillId}" class="px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-[11px] font-bold text-slate-500">
                                 Not Logged
                             </span>
+                            ${ride ? `<span id="${s.inputId}-perhour" class="text-[11px] font-extrabold text-emerald-700"></span>` : ''}
                         </div>
                         <div class="flex items-center gap-2">
+                            ${ride ? `
+                            <label class="flex items-center gap-1 text-[10px] font-extrabold text-slate-500">
+                                hrs
+                                <input type="number" id="${s.inputId}-hours" data-role="ride-hours" data-amount="${s.inputId}" step="0.25" min="0" max="24" value=""
+                                    placeholder="opt" aria-label="${escapeHTML(s.stream)} hours"
+                                    class="w-16 px-2 py-2 rounded-xl border border-slate-300 bg-white text-sm font-extrabold text-slate-900">
+                            </label>` : ''}
                             <div class="relative w-28 sm:w-32">
                                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-extrabold text-xs">$</span>
-                                <input type="number" id="${s.inputId}" data-role="dollar-input" step="0.01" min="0" value="0"
+                                <input type="number" id="${s.inputId}" data-role="dollar-input" data-perhour="${s.inputId}" step="0.01" min="0" value="0"
                                     class="w-full pl-6 pr-2.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-extrabold text-slate-900">
                             </div>
                             <button type="button" data-action="save-dollar-stream" data-member="Aditya" data-stream="${escapeHTML(s.stream)}" data-input="${s.inputId}"
@@ -1569,8 +1633,61 @@
                                 Save
                             </button>
                         </div>
-                    </div>
-                `).join('');
+                    </div>`;
+                }).join('');
+            }
+
+            function prefillVehicleInputs(dateISO) {
+                const row = (appState.vehicles || {})[dateISO] || {};
+                const set = (id, value) => {
+                    const el = document.getElementById(id);
+                    if (el && document.activeElement !== el) el.value = value ? String(value) : '';
+                };
+                set('input-tesla-kwh', row.tesla && row.tesla.kwh);
+                set('input-tesla-cost', row.tesla && row.tesla.cost);
+                set('input-camry-liters', row.camry && row.camry.liters);
+                set('input-camry-cost', row.camry && row.camry.cost);
+                const income = getAllEntriesArray().filter(e => e.date === dateISO).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+                updateEntryNet(dateISO, income);
+            }
+
+            function updateEntryNet(dateISO, income) {
+                const el = document.getElementById('entryNetAfterFuel');
+                if (!el || !window.FamilyLogic) return;
+                const fuel = FamilyLogic.fuelInRange(appState.vehicles, dateISO, dateISO);
+                const net = FamilyLogic.netAfterFuel(income, fuel.fuel);
+                el.textContent = fuel.fuel > 0
+                    ? `Net after fuel ${formatMoney(net)} · Tesla ${fuel.teslaKwh || 0} kWh ${formatMoney(fuel.teslaCost)} · Camry ${fuel.camryLiters || 0} L ${formatMoney(fuel.camryCost)}`
+                    : `Net after fuel ${formatMoney(net)} (no vehicle costs this day)`;
+            }
+
+            function handleSaveVehicles() {
+                const dateISO = appState.selectedDate || getTodayISO();
+                const num = (id) => {
+                    const raw = document.getElementById(id)?.value;
+                    if (raw === '' || raw == null) return 0;
+                    const n = parseFloat(raw);
+                    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+                };
+                const row = {
+                    tesla: { kwh: num('input-tesla-kwh'), cost: num('input-tesla-cost') },
+                    camry: { liters: num('input-camry-liters'), cost: num('input-camry-cost') }
+                };
+                if (!appState.vehicles || typeof appState.vehicles !== 'object') appState.vehicles = {};
+                if (!row.tesla.kwh && !row.tesla.cost && !row.camry.liters && !row.camry.cost) delete appState.vehicles[dateISO];
+                else appState.vehicles[dateISO] = row;
+                saveToStorage(true);
+                renderAll();
+                showToast('Vehicle costs saved');
+            }
+
+            function updateRidePerHour(inputId) {
+                const el = document.getElementById(`${inputId}-perhour`);
+                if (!el || !window.FamilyLogic) return;
+                const amount = parseFloat(document.getElementById(inputId)?.value);
+                const hours = parseFloat(document.getElementById(`${inputId}-hours`)?.value);
+                const rate = FamilyLogic.perHour(amount, hours);
+                el.textContent = rate == null ? '' : `${formatMoney(rate)}/hr`;
             }
 
             function prefillInputsForDate(dateISO) {
@@ -1591,7 +1708,11 @@
                     const rec = getCanonicalEntry(target, 'Aditya', s.stream);
                     const inp = document.getElementById(s.inputId);
                     if (inp) inp.value = rec ? String(rec.amount) : '0';
+                    const hrs = document.getElementById(`${s.inputId}-hours`);
+                    if (hrs) hrs.value = rec && typeof rec.hours === 'number' && rec.hours > 0 ? String(rec.hours) : '';
+                    updateRidePerHour(s.inputId);
                 });
+                prefillVehicleInputs(target);
 
                 const nehaShift = getCanonicalEntry(target, 'Neha', 'BC Liquor • Daily Shift Hours');
                 const nehaHrsEl = document.getElementById('input-Neha-bcl-hours');
@@ -1666,12 +1787,15 @@
                 const inp = document.getElementById(inputId);
                 const parsed = inp ? parseFloat(inp.value) : 0;
                 const amount = (!isNaN(parsed) && parsed >= 0) ? parsed : 0;
+                const hoursEl = document.getElementById(`${inputId}-hours`);
+                const hours = hoursEl ? parseFloat(hoursEl.value) : undefined;
 
                 upsertCanonicalLog({
                     date: dateISO,
                     member,
                     stream,
                     amount,
+                    hours: hoursEl ? hours : undefined,
                     isHourly: false
                 });
 
@@ -2024,6 +2148,13 @@
 
                 document.getElementById('homePeriodTotalLabel').textContent = info.totalLabel;
                 document.getElementById('homeSelectedDayGrandTotal').textContent = formatMoney(periodGrandTotal);
+                const netEl = document.getElementById('homeNetAfterFuel');
+                if (netEl && window.FamilyLogic) {
+                    const fuel = FamilyLogic.fuelInRange(appState.vehicles, info.startISO, info.endISO);
+                    netEl.textContent = fuel.fuel > 0
+                        ? `Net after fuel ${formatMoney(FamilyLogic.netAfterFuel(periodGrandTotal, fuel.fuel))} · fuel ${formatMoney(fuel.fuel)} (Tesla ${formatMoney(fuel.teslaCost)}, Camry ${formatMoney(fuel.camryCost)})`
+                        : '';
+                }
                 renderHomeAverages(info, periodGrandTotal);
 
                 const isBclFri = isBiWeeklyBclPayday(dateISO);
@@ -2330,6 +2461,7 @@
 
                 document.getElementById('entryFooterDateLabel').textContent = displayDate;
                 document.getElementById('entryGrandTotalDisplay').textContent = formatMoney(grandTotal);
+                updateEntryNet(dateISO, grandTotal);
 
                 document.getElementById('entryFooterMemberBreakdown').innerHTML = FAMILY_MEMBERS.map(m => {
                     const val = memberTotals[m.name] || 0;
@@ -2342,11 +2474,39 @@
                 }).join('');
             }
 
+            function renderHistoryCharts(monthFilter) {
+                const el = document.getElementById('historyCharts');
+                if (!el || !window.FamilyLogic) return;
+                const entries = getAllEntriesArray();
+                const today = getTodayISO();
+                const trend = FamilyLogic.monthlyTrend(entries, today, 12);
+                const start = monthFilter + '-01';
+                const end = monthFilter + '-31';
+                const byJob = FamilyLogic.groupTotals(entries, 'stream', start, end);
+                const byPerson = FamilyLogic.groupTotals(entries, 'member', start, end);
+                el.innerHTML = `
+                    <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                        <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Monthly trend</h3>
+                        <div class="overflow-x-auto">${FamilyLogic.columnChartSvg(trend, { title: 'Monthly income trend' })}</div>
+                    </div>
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">By job · ${escapeHTML(monthFilter)}</h3>
+                            <div class="overflow-x-auto">${FamilyLogic.barChartSvg(byJob, { title: 'Income by job', color: '#059669' })}</div>
+                        </div>
+                        <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
+                            <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">By person · ${escapeHTML(monthFilter)}</h3>
+                            <div class="overflow-x-auto">${FamilyLogic.barChartSvg(byPerson, { title: 'Income by person', color: '#4f46e5' })}</div>
+                        </div>
+                    </div>`;
+            }
+
             function renderHistory() {
                 const container = document.getElementById('historyEntriesContainer');
                 if (!container) return;
 
                 const monthFilter = document.getElementById('historyMonthFilter')?.value || (appState.selectedDate || getTodayISO()).slice(0, 7);
+                renderHistoryCharts(monthFilter);
                 const memberFilter = document.getElementById('historyMemberFilter')?.value || 'All';
 
                 const filtered = getAllEntriesArray()
@@ -2374,7 +2534,7 @@
                                     <span class="text-xs font-extrabold text-slate-900">${escapeHTML(formatDisplayDate(e.date))}</span>
                                     <span class="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-extrabold">${escapeHTML(e.member)}</span>
                                     <span class="text-xs font-bold text-slate-700">${escapeHTML(e.stream)}</span>
-                                    ${e.isHourly ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">${e.hours}h × $${e.rate}/hr</span>` : ''}
+                                    ${e.isHourly ? `<span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">${e.hours}h × $${e.rate}/hr</span>` : (Number(e.hours) > 0 ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 text-[10px] font-extrabold">${e.hours}h · ${formatMoney((Number(e.amount) || 0) / Number(e.hours))}/hr</span>` : '')}
                                 </div>
                                 ${e.note ? `<p class="text-[11px] text-slate-500 mt-1 truncate">${escapeHTML(e.note)}</p>` : ''}
                             </div>
@@ -2519,6 +2679,8 @@
                         appState.pendingResetConfirm = true;
                         renderHome();
                     }
+                } else if (action === 'save-vehicles') {
+                    handleSaveVehicles();
                 } else if (action === 'export-csv-all') {
                     const csv = (window.FamilyLogic && typeof FamilyLogic.entriesToCsv === 'function')
                         ? FamilyLogic.entriesToCsv(getAllEntriesArray())
@@ -2579,6 +2741,14 @@
                     appState.hasUnsavedEdits = true;
                     updateHeaderSaveBadge();
                     renderEntryLiveTotals();
+                    if (e.target.dataset.perhour) updateRidePerHour(e.target.dataset.perhour);
+                } else if (role === 'ride-hours') {
+                    appState.hasUnsavedEdits = true;
+                    updateHeaderSaveBadge();
+                    updateRidePerHour(e.target.dataset.amount);
+                } else if (role === 'vehicle-input') {
+                    appState.hasUnsavedEdits = true;
+                    updateHeaderSaveBadge();
                 }
             });
 
@@ -4190,7 +4360,34 @@
                     ratesUpdatedAt = ltsR;
                 }
 
-                return { state: { version: 1, rates: Object.assign({}, rates), ratesUpdatedAt, entries: out, completedDates }, report };
+                const vPick = syncPickStamp(
+                    local && local.vehicles,
+                    (local && local.vehiclesUpdatedAt) || 0,
+                    remote && remote.vehicles,
+                    (remote && remote.vehiclesUpdatedAt) || 0,
+                    base && base.vehicles
+                );
+                const gPick = syncPickStamp(
+                    local && local.goals,
+                    (local && local.goalsUpdatedAt) || 0,
+                    remote && remote.goals,
+                    (remote && remote.goalsUpdatedAt) || 0,
+                    base && base.goals
+                );
+                return { state: { version: 1, rates: Object.assign({}, rates), ratesUpdatedAt, entries: out, completedDates, vehicles: vPick.value, vehiclesUpdatedAt: vPick.ts, goals: gPick.value, goalsUpdatedAt: gPick.ts }, report };
+            }
+
+            function syncPickStamp(localVal, localTs, remoteVal, remoteTs, baseVal) {
+                const l = localVal && typeof localVal === 'object' ? localVal : {};
+                const r = remoteVal && typeof remoteVal === 'object' ? remoteVal : null;
+                if (!r) return { value: l, ts: localTs || 0 };
+                const sameL = baseVal && JSON.stringify(l) === JSON.stringify(baseVal);
+                const sameR = baseVal && JSON.stringify(r) === JSON.stringify(baseVal);
+                if (sameL && !sameR) return { value: r, ts: remoteTs || 0 };
+                if (sameR && !sameL) return { value: l, ts: localTs || 0 };
+                if ((remoteTs || 0) > (localTs || 0)) return { value: r, ts: remoteTs || 0 };
+                if ((localTs || 0) > (remoteTs || 0)) return { value: l, ts: localTs || 0 };
+                return { value: Object.keys(l).length ? l : r, ts: localTs || remoteTs || 0 };
             }
 
             function syncCanon(s) {
@@ -4200,7 +4397,9 @@
                 return JSON.stringify([
                     Object.keys(e).sort().map(k => [k, syncSig(e[k])]),
                     Object.keys(c).sort(),
-                    s.rates || {}
+                    s.rates || {},
+                    s.vehicles || {},
+                    s.goals || {}
                 ]);
             }
 
@@ -4211,7 +4410,11 @@
                     rates: Object.assign({}, appState.rates),
                     ratesUpdatedAt: meta.ratesUpdatedAt || 0,
                     entries: appState.entries,
-                    completedDates: appState.completedDates
+                    completedDates: appState.completedDates,
+                    vehicles: appState.vehicles || {},
+                    vehiclesUpdatedAt: meta.vehiclesUpdatedAt || 0,
+                    goals: appState.goals || {},
+                    goalsUpdatedAt: meta.goalsUpdatedAt || 0
                 };
             }
 
@@ -4221,10 +4424,19 @@
                 if (m.rates && typeof m.rates === 'object') {
                     ['Aditya', 'Neha'].forEach(n => { if (typeof m.rates[n] === 'number' && m.rates[n] > 0) appState.rates[n] = m.rates[n]; });
                 }
-                syncSetMeta({ ratesUpdatedAt: m.ratesUpdatedAt || 0, lastRatesJSON: JSON.stringify(appState.rates) });
+                appState.vehicles = JSON.parse(JSON.stringify(m.vehicles || {}));
+                if (m.goals && typeof m.goals === 'object') appState.goals = JSON.parse(JSON.stringify(m.goals));
+                syncSetMeta({
+                    ratesUpdatedAt: m.ratesUpdatedAt || 0,
+                    lastRatesJSON: JSON.stringify(appState.rates),
+                    vehiclesUpdatedAt: m.vehiclesUpdatedAt || 0,
+                    lastVehiclesJSON: JSON.stringify(appState.vehicles || {}),
+                    goalsUpdatedAt: m.goalsUpdatedAt || 0,
+                    lastGoalsJSON: JSON.stringify(appState.goals || {})
+                });
                 // Same payload/keys as saveToStorage(), written without touching the unsaved-edits flag
                 try {
-                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, lastSavedAt: new Date().toISOString() });
+                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, vehicles: appState.vehicles || {}, goals: appState.goals || {}, lastSavedAt: new Date().toISOString() });
                     localStorage.setItem(STORAGE_KEY, payload);
                     localStorage.setItem(BACKUP_STORAGE_KEY, payload);
                 } catch (err) {
@@ -4338,6 +4550,14 @@
                 const ratesJSON = JSON.stringify(appState.rates);
                 if (meta.lastRatesJSON === undefined) syncSetMeta({ lastRatesJSON: ratesJSON });
                 else if (meta.lastRatesJSON !== ratesJSON) syncSetMeta({ lastRatesJSON: ratesJSON, ratesUpdatedAt: Date.now() });
+                const vehiclesJSON = JSON.stringify(appState.vehicles || {});
+                const fresh = syncGetMeta();
+                if (fresh.lastVehiclesJSON === undefined) syncSetMeta({ lastVehiclesJSON: vehiclesJSON });
+                else if (fresh.lastVehiclesJSON !== vehiclesJSON) syncSetMeta({ lastVehiclesJSON: vehiclesJSON, vehiclesUpdatedAt: Date.now() });
+                const goalsJSON = JSON.stringify(appState.goals || {});
+                const freshGoals = syncGetMeta();
+                if (freshGoals.lastGoalsJSON === undefined) syncSetMeta({ lastGoalsJSON: goalsJSON });
+                else if (freshGoals.lastGoalsJSON !== goalsJSON) syncSetMeta({ lastGoalsJSON: goalsJSON, goalsUpdatedAt: Date.now() });
                 if (!syncGetConfig()) return;
                 syncSetMeta({ pending: true });
                 if (!syncState.inFlight) syncSetStatus('pending');
