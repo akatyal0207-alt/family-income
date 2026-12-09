@@ -35,9 +35,11 @@
         .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
         button { cursor: pointer; touch-action: manipulation; }
         button:active { transform: scale(0.985); }
+        @keyframes va-pulse { 50% { transform: scale(1.08); opacity: 0.72; } }
+        .va-pulse { animation: va-pulse 1.15s ease-in-out infinite; }
     </style>
 </head>
-<body class="bg-slate-50 text-slate-900 font-sans antialiased min-h-screen pb-24 sm:pb-12">
+<body class="bg-slate-50 text-slate-900 font-sans antialiased min-h-screen pb-32 sm:pb-28">
 
     <!-- ===================================================================== -->
     <!-- TOP STICKY HEADER                                                     -->
@@ -152,11 +154,7 @@
                     placeholder="e.g. Aaj Aditya ke 7 hours BC Liquor aur $100 Uber daal de…"
                     class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400 text-sm font-semibold text-slate-900 resize-none"></textarea>
 
-                <div class="grid grid-cols-[auto_1fr_auto] gap-2">
-                    <button type="button" id="vaMicBtn" data-action="va-mic"
-                        class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap">
-                        🎤 Speak
-                    </button>
+                <div class="grid grid-cols-[1fr_auto] gap-2">
                     <button type="button" id="vaRunBtn" data-action="va-run"
                         class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-sm transition">
                         Check / Ask
@@ -166,6 +164,7 @@
                         Clear
                     </button>
                 </div>
+                <p class="text-[11px] text-slate-500">The microphone button stays at the bottom of every tab.</p>
 
                 <p id="vaMicStatus" class="hidden text-xs font-semibold rounded-xl px-3 py-2"></p>
 
@@ -970,6 +969,49 @@
     <!-- ===================================================================== -->
     <!-- TOAST NOTIFICATION                                                    -->
     <!-- ===================================================================== -->
+    <div id="vaDock" class="fixed bottom-5 right-4 z-40 flex flex-col items-end gap-2">
+        <button type="button" data-action="va-examples" class="px-3 py-1.5 rounded-full bg-white border border-slate-200 shadow-md text-[11px] font-extrabold text-slate-800">
+            What can I say?
+        </button>
+        <button type="button" id="vaFab" data-action="va-mic" aria-label="Speak"
+            class="w-14 h-14 rounded-full bg-slate-900 text-white text-2xl shadow-lg">
+            🎤
+        </button>
+    </div>
+
+    <div id="vaListenPanel" class="hidden fixed inset-0 z-50 bg-slate-950/50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby="vaListenTitle">
+        <div class="w-full max-w-md bg-white rounded-t-3xl p-6 pb-8 space-y-4 shadow-2xl">
+            <div class="flex flex-col items-center gap-3">
+                <div class="va-pulse w-20 h-20 rounded-full bg-rose-500 text-white text-3xl flex items-center justify-center" aria-hidden="true">🎤</div>
+                <h2 id="vaListenTitle" class="text-base font-extrabold text-slate-900">Listening</h2>
+                <p id="vaListenTimer" class="text-2xl font-extrabold text-slate-900 tabular-nums">0:00</p>
+                <p id="vaListenHint" class="text-xs text-slate-500 text-center">Speak English, Hindi, or Hinglish. Tap Stop when you are done.</p>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+                <button type="button" data-action="va-mic" class="px-4 py-3 rounded-xl bg-slate-900 text-white text-sm font-extrabold">Stop</button>
+                <button type="button" data-action="va-listen-cancel" class="px-4 py-3 rounded-xl bg-white border border-slate-300 text-slate-800 text-sm font-extrabold">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="vaExamplesSheet" class="hidden fixed inset-0 z-50 bg-slate-950/50 flex items-end justify-center" role="dialog" aria-modal="true" aria-labelledby="vaExamplesTitle">
+        <div class="w-full max-w-md bg-white rounded-t-3xl p-5 pb-8 space-y-3 shadow-2xl max-h-[80vh] overflow-y-auto">
+            <div class="flex items-center justify-between gap-2">
+                <h2 id="vaExamplesTitle" class="text-base font-extrabold text-slate-900">What can I say?</h2>
+                <button type="button" data-action="va-examples-close" class="w-8 h-8 rounded-xl bg-slate-100 font-extrabold text-slate-700" aria-label="Close">✕</button>
+            </div>
+            <p class="text-xs text-slate-500">English, Hindi, or Hinglish. Nothing is saved until you confirm a change. Questions are answered on this phone.</p>
+            <div class="space-y-2" id="vaExamplesList">
+                <button type="button" data-action="va-example" data-text="Aaj Aditya ke 7 hours BC Liquor aur $100 Uber" class="w-full text-left px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">Log: Aaj Aditya ke 7 hours BC Liquor aur $100 Uber</button>
+                <button type="button" data-action="va-example" data-text="delete Neha's BC Liquor yesterday" class="w-full text-left px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-900">Delete: delete Neha's BC Liquor yesterday</button>
+                <button type="button" data-action="va-example" data-text="change Aditya Uber to 80" class="w-full text-left px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950">Change: change Aditya Uber to 80</button>
+                <button type="button" data-action="va-example" data-text="how much did Aditya make this week?" class="w-full text-left px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-900">Ask: how much did Aditya make this week?</button>
+                <button type="button" data-action="va-example" data-text="Is mahine Uber se kitna bana?" class="w-full text-left px-3 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-900">Ask: Is mahine Uber se kitna bana?</button>
+                <button type="button" data-action="va-example" data-text="change Neha BC Liquor yesterday to 5 hours" class="w-full text-left px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-950">Change hours: Neha BC Liquor yesterday to 5 hours</button>
+            </div>
+        </div>
+    </div>
+
     <div id="toastBanner" class="hidden fixed bottom-6 right-4 left-4 sm:left-auto sm:w-96 z-50 bg-slate-900 text-white px-4 py-3.5 rounded-2xl shadow-xl border border-slate-700 flex items-center justify-between">
         <span id="toastMessage" class="text-xs sm:text-sm font-bold text-emerald-300">Saved!</span>
         <button type="button" data-action="hide-toast" class="text-slate-400 hover:text-white ml-2 text-xs font-extrabold">✕</button>
@@ -3572,6 +3614,7 @@
                     </div>` : '';
                 const notesHTML = p.notes.length ? `<div class="space-y-0.5">${p.notes.map(n => `<p class="text-[11px] text-slate-500">ℹ️ ${escapeHTML(n)}</p>`).join('')}</div>` : '';
                 const canSave = p.items.length > 0;
+                if (canSave && appState.activeTab !== 'home') switchTab('home');
                 const hasDelete = p.items.some(it => it.op === 'delete');
                 const hasUpdate = p.items.some(it => it.op === 'update');
                 const isEdit = hasDelete || hasUpdate;
@@ -3849,22 +3892,49 @@
                 el.textContent = msg;
             }
 
-            function vaUpdateMicBtn() {
-                const btn = document.getElementById('vaMicBtn');
-                if (!btn) return;
-                const base = 'px-4 py-2.5 rounded-xl text-white text-xs sm:text-sm font-extrabold shadow-sm transition whitespace-nowrap';
-                if (vaState.thinking) {
-                    btn.textContent = '⏳ Thinking…';
-                    btn.disabled = true;
-                    btn.className = `${base} bg-slate-500 animate-pulse`;
-                    return;
+            function vaTickListen() {
+                const el = document.getElementById('vaListenTimer');
+                if (!el) return;
+                const start = vaState.recStartedAt || vaState.listenStartedAt || Date.now();
+                const sec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+                el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+            }
+
+            function vaSyncListenPanel() {
+                const panel = document.getElementById('vaListenPanel');
+                if (!panel) return;
+                const open = Boolean(vaState.recording || vaState.listening || vaState.thinking);
+                panel.classList.toggle('hidden', !open);
+                const title = document.getElementById('vaListenTitle');
+                const hint = document.getElementById('vaListenHint');
+                if (title) title.textContent = vaState.thinking ? 'Thinking' : 'Listening';
+                if (hint) hint.textContent = vaState.thinking
+                    ? 'Turning that into entries. Nothing is saved yet.'
+                    : 'Speak English, Hindi, or Hinglish. Tap Stop when you are done (30 seconds max).';
+                if (open && !vaState.listenTicker) {
+                    if (!vaState.listenStartedAt) vaState.listenStartedAt = Date.now();
+                    vaTickListen();
+                    vaState.listenTicker = setInterval(vaTickListen, 250);
                 }
-                btn.disabled = false;
-                const active = vaState.recording || vaState.listening;
-                btn.textContent = active ? '⏹ Stop' : '🎤 Speak';
-                btn.className = active
-                    ? `${base} bg-rose-600 hover:bg-rose-700 animate-pulse`
-                    : `${base} bg-slate-900 hover:bg-slate-800`;
+                if (!open && vaState.listenTicker) {
+                    clearInterval(vaState.listenTicker);
+                    vaState.listenTicker = null;
+                    vaState.listenStartedAt = 0;
+                }
+            }
+
+            function vaUpdateMicBtn() {
+                const btn = document.getElementById('vaFab');
+                if (btn) {
+                    const active = vaState.recording || vaState.listening;
+                    btn.disabled = Boolean(vaState.thinking);
+                    btn.textContent = vaState.thinking ? '…' : (active ? '⏹' : '🎤');
+                    btn.setAttribute('aria-label', active ? 'Stop listening' : 'Speak');
+                    btn.className = active
+                        ? 'w-14 h-14 rounded-full bg-rose-600 text-white text-xl font-extrabold shadow-lg va-pulse'
+                        : 'w-14 h-14 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-2xl shadow-lg';
+                }
+                vaSyncListenPanel();
             }
 
             function vaStopListening() {
@@ -3899,8 +3969,9 @@
                 let finalText = '';
                 rec.onstart = () => {
                     vaState.listening = true;
+                    vaState.listenStartedAt = Date.now();
                     vaUpdateMicBtn();
-                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when done, then Check / Ask.', 'live');
+                    vaSetMicStatus((note ? note + ' ' : '') + 'Listening… speak now. Tap Stop when done.', 'live');
                 };
                 rec.onresult = (ev) => {
                     let interim = '';
@@ -4285,6 +4356,21 @@
                     vaState.pending = null;
                     if (hadPending) vaShowMessage('Cancelled — nothing was saved.', 'info');
                     else { const out = document.getElementById('vaOutput'); if (out) out.innerHTML = ''; }
+                } else if (action === 'va-listen-cancel') {
+                    vaAbortVoice();
+                    vaSetMicStatus('Cancelled — nothing was saved.', 'info');
+                    vaSyncListenPanel();
+                } else if (action === 'va-examples') {
+                    document.getElementById('vaExamplesSheet')?.classList.remove('hidden');
+                } else if (action === 'va-examples-close') {
+                    document.getElementById('vaExamplesSheet')?.classList.add('hidden');
+                } else if (action === 'va-example') {
+                    const input = document.getElementById('vaInput');
+                    if (input) input.value = btn.dataset.text || '';
+                    document.getElementById('vaExamplesSheet')?.classList.add('hidden');
+                    if (appState.activeTab !== 'home') switchTab('home');
+                    vaSetMicStatus('Example filled in — tap Check / Ask.', 'info');
+                    document.getElementById('vaInput')?.focus();
                 } else if (action === 'va-confirm') {
                     vaConfirmSave();
                 } else if (action === 'va-set-mode') {
