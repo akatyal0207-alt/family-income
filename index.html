@@ -373,6 +373,27 @@
                 </div>
 
                 <div id="homeMonthFiveMembersGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"></div>
+
+                <div id="homeGoalBlock" class="space-y-2.5 pt-3 border-t border-white/10">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">Household goal</span>
+                        <span id="homeGoalCaption" class="text-xs font-extrabold text-white text-right"></span>
+                    </div>
+                    <div class="h-2.5 rounded-full bg-white/10 overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="homeGoalBarTrack">
+                        <div id="homeGoalBar" class="h-2.5 rounded-full bg-emerald-400" style="width:0%"></div>
+                    </div>
+                    <div class="flex flex-wrap items-end gap-2">
+                        <label class="text-[10px] font-extrabold text-slate-400">$ / month
+                            <input type="number" id="homeGoalInput" min="0" step="1" inputmode="decimal" placeholder="e.g. 8000"
+                                class="mt-1 block w-28 px-2 py-1.5 rounded-lg bg-white/10 border border-white/20 text-sm font-extrabold text-white">
+                        </label>
+                        <button type="button" data-action="save-goal" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold">Save goal</button>
+                    </div>
+                    <details class="text-xs text-slate-300">
+                        <summary class="cursor-pointer font-extrabold text-slate-200">Optional goals per person</summary>
+                        <div id="homeGoalMembers" class="mt-2 space-y-2"></div>
+                    </details>
+                </div>
             </div>
 
             <!-- Recent Days List -->
@@ -1116,7 +1137,8 @@
                 showOffSchedule: false,
                 pendingDeleteKey: null,
                 pendingResetConfirm: false,
-                vehicles: {}
+                vehicles: {},
+                goals: { monthly: 0, byMember: {} }
             };
 
             let toastTimeout = null;
@@ -1330,6 +1352,12 @@
                     if (parsed.vehicles && typeof parsed.vehicles === 'object') {
                         appState.vehicles = parsed.vehicles;
                     }
+                    if (parsed.goals && typeof parsed.goals === 'object') {
+                        appState.goals = {
+                            monthly: Number(parsed.goals.monthly) > 0 ? Number(parsed.goals.monthly) : 0,
+                            byMember: (parsed.goals.byMember && typeof parsed.goals.byMember === 'object') ? parsed.goals.byMember : {}
+                        };
+                    }
                 } catch (err) {
                     console.warn('Could not load state from localStorage:', err);
                 }
@@ -1342,6 +1370,7 @@
                         entries: appState.entries,
                         completedDates: appState.completedDates,
                         vehicles: appState.vehicles || {},
+                        goals: appState.goals || { monthly: 0, byMember: {} },
                         lastSavedAt: new Date().toISOString()
                     });
                     localStorage.setItem(STORAGE_KEY, payload);
@@ -2273,6 +2302,7 @@
                 document.getElementById('homeMonthLabel').textContent = monthISO;
                 document.getElementById('homeMonthGrandTotal').textContent = formatMoney(monthGrandTotal);
 
+                renderHomeGoals(monthEntries);
                 document.getElementById('homeMonthFiveMembersGrid').innerHTML = FAMILY_MEMBERS.map(m => {
                     const mSum = monthEntries
                         .filter(e => e.member === m.name)
@@ -2484,6 +2514,70 @@
                 }).join('');
             }
 
+            function renderHomeGoals(monthEntries) {
+                const goals = appState.goals || { monthly: 0, byMember: {} };
+                const total = monthEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+                const prog = (window.FamilyLogic && FamilyLogic.goalProgress)
+                    ? FamilyLogic.goalProgress(total, goals.monthly)
+                    : { earned: total, goal: 0, pct: 0, set: false, ratio: 0 };
+                const bar = document.getElementById('homeGoalBar');
+                const caption = document.getElementById('homeGoalCaption');
+                const track = document.getElementById('homeGoalBarTrack');
+                if (bar) bar.style.width = `${prog.set ? prog.pct : 0}%`;
+                if (caption) {
+                    caption.textContent = prog.set
+                        ? `${formatMoney(prog.earned)} / ${formatMoney(prog.goal)} · ${Math.round(prog.ratio * 100)}%`
+                        : 'No household goal yet';
+                }
+                if (track) {
+                    track.setAttribute('aria-valuenow', String(Math.round(prog.pct)));
+                    track.setAttribute('aria-label', caption ? caption.textContent : 'Monthly goal');
+                }
+                const input = document.getElementById('homeGoalInput');
+                if (input && document.activeElement !== input) input.value = goals.monthly > 0 ? String(goals.monthly) : '';
+                const box = document.getElementById('homeGoalMembers');
+                if (!box) return;
+                if (!box.dataset.built) {
+                    box.innerHTML = FAMILY_MEMBERS.map(m => `
+                        <div class="space-y-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="text-[11px] font-bold text-slate-300" for="goal-member-${m.order}">${escapeHTML(m.shortName)}</label>
+                                <input type="number" id="goal-member-${m.order}" data-member="${escapeHTML(m.name)}" min="0" step="1" placeholder="optional"
+                                    class="w-24 px-2 py-1 rounded-lg bg-white/10 border border-white/20 text-xs font-extrabold text-white">
+                            </div>
+                            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden"><div id="goal-bar-${m.order}" class="h-1.5 rounded-full bg-emerald-300" style="width:0%"></div></div>
+                            <p id="goal-cap-${m.order}" class="text-[10px] text-slate-400"></p>
+                        </div>`).join('');
+                    box.dataset.built = '1';
+                }
+                FAMILY_MEMBERS.forEach(m => {
+                    const el = document.getElementById(`goal-member-${m.order}`);
+                    const memberGoal = Number(goals.byMember && goals.byMember[m.name]) || 0;
+                    if (el && document.activeElement !== el) el.value = memberGoal > 0 ? String(memberGoal) : '';
+                    const earned = monthEntries.filter(e => e.member === m.name).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+                    const mp = (window.FamilyLogic && FamilyLogic.goalProgress)
+                        ? FamilyLogic.goalProgress(earned, memberGoal)
+                        : { set: false, pct: 0 };
+                    const mb = document.getElementById(`goal-bar-${m.order}`);
+                    const cap = document.getElementById(`goal-cap-${m.order}`);
+                    if (mb) mb.style.width = `${mp.set ? mp.pct : 0}%`;
+                    if (cap) cap.textContent = mp.set ? `${formatMoney(mp.earned)} / ${formatMoney(mp.goal)}` : '';
+                });
+            }
+
+            function handleSaveGoals() {
+                const monthly = Math.max(0, parseFloat(document.getElementById('homeGoalInput')?.value) || 0);
+                const byMember = {};
+                FAMILY_MEMBERS.forEach(m => {
+                    const n = parseFloat(document.getElementById(`goal-member-${m.order}`)?.value);
+                    if (n > 0) byMember[m.name] = Math.round(n * 100) / 100;
+                });
+                appState.goals = { monthly: Math.round(monthly * 100) / 100, byMember };
+                saveToStorage(true);
+                renderHome();
+                showToast(monthly > 0 ? `Monthly goal set to ${formatMoney(monthly)}` : 'Monthly goal cleared');
+            }
+
             function renderHistoryCharts(monthFilter) {
                 const el = document.getElementById('historyCharts');
                 if (!el || !window.FamilyLogic) return;
@@ -2689,6 +2783,8 @@
                         appState.pendingResetConfirm = true;
                         renderHome();
                     }
+                } else if (action === 'save-goal') {
+                    handleSaveGoals();
                 } else if (action === 'save-vehicles') {
                     handleSaveVehicles();
                 } else if (action === 'export-csv-all') {
