@@ -48,8 +48,9 @@ node scripts/generate-vapid-keys.js
    - `backupStateDaily` 03:00
    - Time zone: America/Vancouver. Clock triggers fire within about ±15 minutes.
 2. `testNtfy` — one ntfy test push.
-3. `testWebPush` — one payload-less web push to every phone that has tapped Enable. Run this after a phone subscribes.
-4. `testVoiceParse` — optional typed-text check. Saves nothing.
+3. `es256SelfTest` — after `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set. Logs whether `es256PublicUncompressed_(VAPID_PRIVATE_KEY)` equals `VAPID_PUBLIC_KEY`. Sends nothing. A mismatch means those two properties are not a pair.
+4. `testWebPush` — one payload-less web push to every phone that has tapped Enable. Run this after a phone subscribes.
+5. `testVoiceParse` — optional typed-text check. Saves nothing.
 
 Deploy a new web app version (Deploy > Manage deployments > pencil > New version) so `pushConfig`, `pushSubscribe`, and the voice `ops` field are live. Keep the same URL. Access stays “Anyone”.
 

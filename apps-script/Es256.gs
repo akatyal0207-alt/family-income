@@ -4,28 +4,28 @@
  * Payload-less pushes need only this signature — no AES-GCM. Do not put private keys in the repo.
  */
 
-var ES256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
-var ES256_A = ES256_P - 3n;
-var ES256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+var ES256_P = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+var ES256_A = ES256_P - BigInt('3');
+var ES256_N = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
 var ES256_G = {
-  x: 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n,
-  y: 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n
+  x: BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'),
+  y: BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')
 };
 
 function es256Mod_(a, m) {
   var r = a % m;
-  return r >= 0n ? r : r + m;
+  return r >= BigInt('0') ? r : r + m;
 }
 
 function es256Inv_(a, m) {
-  var t = 0n, nt = 1n, r = m, nr = es256Mod_(a, m);
-  while (nr !== 0n) {
+  var t = BigInt('0'), nt = BigInt('1'), r = m, nr = es256Mod_(a, m);
+  while (nr !== BigInt('0')) {
     var q = r / nr;
     var ot = t; t = nt; nt = ot - q * nt;
     var orr = r; r = nr; nr = orr - q * nr;
   }
-  if (r !== 1n) throw new Error('not invertible');
-  if (t < 0n) t += m;
+  if (r !== BigInt('1')) throw new Error('not invertible');
+  if (t < BigInt('0')) t += m;
   return t;
 }
 
@@ -33,7 +33,7 @@ function es256Add_(P, Q) {
   if (!P) return Q;
   if (!Q) return P;
   if (P.x === Q.x) {
-    if ((P.y + Q.y) % ES256_P === 0n) return null;
+    if ((P.y + Q.y) % ES256_P === BigInt('0')) return null;
     return es256Dbl_(P);
   }
   var lam = es256Mod_((Q.y - P.y) * es256Inv_(es256Mod_(Q.x - P.x, ES256_P), ES256_P), ES256_P);
@@ -44,9 +44,9 @@ function es256Add_(P, Q) {
 
 function es256Dbl_(P) {
   if (!P) return null;
-  if (P.y === 0n) return null;
-  var lam = es256Mod_((3n * P.x * P.x + ES256_A) * es256Inv_(es256Mod_(2n * P.y, ES256_P), ES256_P), ES256_P);
-  var x = es256Mod_(lam * lam - 2n * P.x, ES256_P);
+  if (P.y === BigInt('0')) return null;
+  var lam = es256Mod_((BigInt('3') * P.x * P.x + ES256_A) * es256Inv_(es256Mod_(BigInt('2') * P.y, ES256_P), ES256_P), ES256_P);
+  var x = es256Mod_(lam * lam - BigInt('2') * P.x, ES256_P);
   var y = es256Mod_(lam * (P.x - x) - P.y, ES256_P);
   return { x: x, y: y };
 }
@@ -55,24 +55,24 @@ function es256Mul_(k, P) {
   var n = k;
   var R = null;
   var Q = { x: P.x, y: P.y };
-  while (n > 0n) {
-    if (n & 1n) R = es256Add_(R, Q);
+  while (n > BigInt('0')) {
+    if (n & BigInt('1')) R = es256Add_(R, Q);
     Q = es256Dbl_(Q);
-    n >>= 1n;
+    n >>= BigInt('1');
   }
   return R;
 }
 
 function es256BytesToInt_(bytes) {
-  var x = 0n;
-  for (var i = 0; i < bytes.length; i++) x = (x << 8n) + BigInt(bytes[i] & 255);
+  var x = BigInt('0');
+  for (var i = 0; i < bytes.length; i++) x = (x << BigInt('8')) + BigInt(bytes[i] & 255);
   return x;
 }
 
 function es256IntToBytes_(num, len) {
   var out = [];
   var x = num;
-  for (var i = 0; i < len; i++) { out.push(Number(x & 255n)); x >>= 8n; }
+  for (var i = 0; i < len; i++) { out.push(Number(x & BigInt('255'))); x >>= BigInt('8'); }
   out.reverse();
   return out;
 }
@@ -197,7 +197,7 @@ function es256Rfc6979_(priv, hash) {
     while (T.length < 32) { V = es256Hmac_(K, V); T = T.concat(V); }
     T = T.slice(0, 32);
     var k = es256Mod_(es256BytesToInt_(T), ES256_N);
-    if (k >= 1n && k < ES256_N) return k;
+    if (k >= BigInt('1') && k < ES256_N) return k;
     K = es256Hmac_(K, V.concat([0]));
     V = es256Hmac_(K, V);
   }
@@ -207,7 +207,7 @@ function es256Rfc6979_(priv, hash) {
 /** 64-byte raw R||S signature (IEEE P1363), low-S. */
 function es256SignBytes_(privBytes, messageBytes) {
   var d = es256Mod_(es256BytesToInt_(es256Pad32_(privBytes)), ES256_N);
-  if (!(d > 0n)) throw new Error('bad private key');
+  if (!(d > BigInt('0'))) throw new Error('bad private key');
   var hash = es256Sha256_(messageBytes);
   var e = es256Mod_(es256BytesToInt_(hash), ES256_N);
   var k = es256Rfc6979_(es256Pad32_(privBytes), hash);
@@ -215,8 +215,8 @@ function es256SignBytes_(privBytes, messageBytes) {
   if (!R) throw new Error('bad k');
   var r = es256Mod_(R.x, ES256_N);
   var s = es256Mod_(es256Inv_(k, ES256_N) * es256Mod_(e + r * d, ES256_N), ES256_N);
-  if (r === 0n || s === 0n) throw new Error('bad signature');
-  var half = ES256_N >> 1n;
+  if (r === BigInt('0') || s === BigInt('0')) throw new Error('bad signature');
+  var half = ES256_N >> BigInt('1');
   if (s > half) s = ES256_N - s;
   return es256IntToBytes_(r, 32).concat(es256IntToBytes_(s, 32));
 }
@@ -235,4 +235,22 @@ function es256SignJwt_(privB64, payloadObj) {
   var input = header + '.' + payload;
   var sig = es256SignBytes_(es256B64UrlDecode_(privB64), es256Utf8_(input));
   return input + '.' + es256B64UrlEncode_(sig);
+}
+
+/**
+ * Editor check: Run > es256SelfTest after VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY are set.
+ * Logs whether es256PublicUncompressed_(VAPID_PRIVATE_KEY) equals VAPID_PUBLIC_KEY. Sends nothing.
+ */
+function es256SelfTest() {
+  var props = PropertiesService.getScriptProperties();
+  var priv = String(props.getProperty('VAPID_PRIVATE_KEY') || '').trim();
+  var pub = String(props.getProperty('VAPID_PUBLIC_KEY') || '').trim();
+  if (!priv || !pub) {
+    Logger.log('es256SelfTest: set VAPID_PRIVATE_KEY and VAPID_PUBLIC_KEY first');
+    return false;
+  }
+  var derived = es256PublicUncompressed_(priv);
+  var ok = derived === pub;
+  Logger.log('es256SelfTest: es256PublicUncompressed_(VAPID_PRIVATE_KEY) ' + (ok ? 'equals' : 'does not equal') + ' VAPID_PUBLIC_KEY');
+  return ok;
 }
