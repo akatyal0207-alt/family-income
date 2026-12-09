@@ -1,0 +1,7 @@
+{
+  "name": "family-income",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

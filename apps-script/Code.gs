@@ -1,0 +1,766 @@
+/**
+ * Family Income — cross-device sync backend (Google Apps Script web app).
+ *
+ * Stores the app's whole state JSON in this spreadsheet:
+ *   - "State" sheet: current revision, updatedAt, entry count, and the JSON split
+ *     into ≤45,000-char chunks (a cell holds max 50,000 chars).
+ *   - "History" sheet: rolling copies of the last HISTORY_MAX snapshots, so nothing
+ *     can be lost. Use restoreRevision(rev) from the editor to roll back.
+ *
+ * Auth: every data call must carry SYNC_KEY (Script Properties). Run setup() once.
+ *
+ * API (POST bodies are text/plain JSON to avoid CORS preflight):
+ *   GET  ?action=ping                                  -> { ok, app, time }
+ *   POST { action:'get', key }                         -> { ok, rev, updatedAt, state }
+ *   POST { action:'put', key, baseRev, state, device } -> { ok, rev, updatedAt }
+ *        or { ok:false, error:'conflict', rev }        (client re-pulls, merges, retries)
+ *   POST { action:'history', key }                     -> { ok, revisions:[{rev, updatedAt, device, entries}] }
+ *   POST { action:'voiceParse', key, audio?, mimeType?, text?, today, defaultDate? }
+ *        -> { ok, transcript, entries:[{member,stream,hours,amount,date}], notes, dropped, model }
+ *        or { ok:false, error:'no_api_key' | 'empty_input' | 'bad_audio' | 'gemini_error' | ... }
+ *        Needs Script Property GEMINI_API_KEY (Project Settings > Script properties). It never
+ *        leaves this script. Nothing is saved to the sheet by voiceParse; it only parses.
+ * The client merges before put; the server only accepts a put made on top of the
+ * latest revision, and refuses to replace a non-empty state with an empty one.
+ */
+
+var STATE_SHEET = 'State';
+var HISTORY_SHEET = 'History';
+var CHUNK_SIZE = 45000;
+var HISTORY_MAX = 30;
+var CHUNK_PREFIX = 'c:'; // keeps Sheets from ever reading a chunk as a number/formula
+var STATE_FIRST_CHUNK_ROW = 6;
+
+function setup() {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('SYNC_KEY');
+  if (!key) {
+    key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    props.setProperty('SYNC_KEY', key);
+  }
+  getStateSheet_();
+  getHistorySheet_();
+  Logger.log('SYNC_KEY: ' + key);
+  return key;
+}
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  if (p.action === 'ping') {
+    return json_({ ok: true, app: 'family-income-sync', time: new Date().toISOString() });
+  }
+  if (p.action === 'get') {
+    return json_(handle_({ action: 'get', key: p.key }));
+  }
+  return json_({ ok: false, error: 'unknown action' });
+}
+
+function doPost(e) {
+  var body;
+  try {
+    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return json_({ ok: false, error: 'bad json' });
+  }
+  return json_(handle_(body));
+}
+
+function handle_(body) {
+  var expected = PropertiesService.getScriptProperties().getProperty('SYNC_KEY');
+  if (!expected) return { ok: false, error: 'not set up (run setup)' };
+  if (!body || typeof body.key !== 'string' || body.key !== expected) return { ok: false, error: 'unauthorized' };
+
+  if (body.action === 'get') {
+    var cur = readState_();
+    return { ok: true, rev: cur.rev, updatedAt: cur.updatedAt, state: cur.state };
+  }
+
+  if (body.action === 'put') {
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(25000)) return { ok: false, error: 'busy' };
+    try {
+      var meta = readMeta_();
+      if (Number(body.baseRev) !== meta.rev) return { ok: false, error: 'conflict', rev: meta.rev };
+      var state = body.state;
+      if (!state || typeof state !== 'object' || typeof state.entries !== 'object' || state.entries === null) {
+        return { ok: false, error: 'invalid state' };
+      }
+      var count = Object.keys(state.entries).length;
+      if (count === 0 && meta.entryCount > 0) {
+        return { ok: false, error: 'refusing to replace non-empty data with empty data', rev: meta.rev };
+      }
+      var text = JSON.stringify(state);
+      var rev = meta.rev + 1;
+      var now = new Date().toISOString();
+      var device = String(body.device || '').slice(0, 60);
+      writeState_(text, rev, now, count, device);
+      appendHistory_(text, rev, now, count, device);
+      return { ok: true, rev: rev, updatedAt: now };
+    } finally {
+      lock.releaseLock();
+    }
+  }
+
+  if (body.action === 'history') {
+    var sh = getHistorySheet_();
+    var last = sh.getLastRow();
+    var out = [];
+    if (last >= 2) {
+      var rows = sh.getRange(2, 1, last - 1, 4).getValues();
+      for (var i = 0; i < rows.length; i++) {
+        out.push({ rev: Number(rows[i][0]), updatedAt: String(rows[i][1]), device: String(rows[i][2]), entries: Number(rows[i][3]) });
+      }
+    }
+    return { ok: true, revisions: out };
+  }
+
+  if (body.action === 'voiceParse') {
+    return voiceParse_(body);
+  }
+
+  return { ok: false, error: 'unknown action' };
+}
+
+// ---------------- storage helpers ----------------
+function getSpreadsheet_() {
+  return SpreadsheetApp.getActiveSpreadsheet();
+}
+
+function getStateSheet_() {
+  var ss = getSpreadsheet_();
+  var sh = ss.getSheetByName(STATE_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(STATE_SHEET);
+    sh.getRange(1, 1, 5, 2).setValues([
+      ['rev', 0], ['updatedAt', ''], ['entryCount', 0], ['chunks', 0], ['device', '']
+    ]);
+  }
+  return sh;
+}
+
+function getHistorySheet_() {
+  var ss = getSpreadsheet_();
+  var sh = ss.getSheetByName(HISTORY_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(HISTORY_SHEET);
+    sh.getRange(1, 1, 1, 6).setValues([['rev', 'updatedAt', 'device', 'entryCount', 'chunks', 'data (chunked across columns F…)']]);
+  }
+  return sh;
+}
+
+function readMeta_() {
+  var sh = getStateSheet_();
+  var v = sh.getRange(1, 2, 5, 1).getValues();
+  return {
+    rev: Number(v[0][0]) || 0,
+    updatedAt: String(v[1][0] || ''),
+    entryCount: Number(v[2][0]) || 0,
+    chunks: Number(v[3][0]) || 0
+  };
+}
+
+function readState_() {
+  var meta = readMeta_();
+  var state = null;
+  if (meta.chunks > 0) {
+    var sh = getStateSheet_();
+    var vals = sh.getRange(STATE_FIRST_CHUNK_ROW, 1, meta.chunks, 1).getValues();
+    var text = '';
+    for (var i = 0; i < vals.length; i++) text += stripChunk_(vals[i][0]);
+    try { state = JSON.parse(text); } catch (err) { state = null; }
+  }
+  return { rev: meta.rev, updatedAt: meta.updatedAt, state: state };
+}
+
+function splitChunks_(text) {
+  var chunks = [];
+  for (var i = 0; i < text.length; i += CHUNK_SIZE) chunks.push(CHUNK_PREFIX + text.substring(i, i + CHUNK_SIZE));
+  if (chunks.length === 0) chunks.push(CHUNK_PREFIX);
+  return chunks;
+}
+
+function stripChunk_(v) {
+  var s = String(v === null || v === undefined ? '' : v);
+  return s.indexOf(CHUNK_PREFIX) === 0 ? s.substring(CHUNK_PREFIX.length) : s;
+}
+
+function writeState_(text, rev, now, count, device) {
+  var sh = getStateSheet_();
+  var chunks = splitChunks_(text);
+  var oldLast = sh.getLastRow();
+  if (oldLast >= STATE_FIRST_CHUNK_ROW) {
+    sh.getRange(STATE_FIRST_CHUNK_ROW, 1, oldLast - STATE_FIRST_CHUNK_ROW + 1, 1).clearContent();
+  }
+  var range = sh.getRange(STATE_FIRST_CHUNK_ROW, 1, chunks.length, 1);
+  range.setNumberFormat('@');
+  range.setValues(chunks.map(function (c) { return [c]; }));
+  sh.getRange(1, 2, 5, 1).setValues([[rev], [now], [count], [chunks.length], [device]]);
+}
+
+function appendHistory_(text, rev, now, count, device) {
+  var sh = getHistorySheet_();
+  var chunks = splitChunks_(text);
+  var row = [rev, now, device, count, chunks.length].concat(chunks);
+  var target = sh.getLastRow() + 1;
+  var range = sh.getRange(target, 1, 1, row.length);
+  range.setNumberFormat('@');
+  range.setValues([row]);
+  var dataRows = sh.getLastRow() - 1;
+  if (dataRows > HISTORY_MAX) sh.deleteRows(2, dataRows - HISTORY_MAX);
+}
+
+/** Editor helper: copy an old snapshot back as the newest revision. */
+function restoreRevision(rev) {
+  var sh = getHistorySheet_();
+  var last = sh.getLastRow();
+  if (last < 2) throw new Error('No history yet');
+  var width = sh.getLastColumn();
+  var rows = sh.getRange(2, 1, last - 1, width).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (Number(rows[i][0]) === Number(rev)) {
+      var n = Number(rows[i][4]) || 0;
+      var text = '';
+      for (var c = 0; c < n; c++) text += stripChunk_(rows[i][5 + c]);
+      var state = JSON.parse(text);
+      var lock = LockService.getScriptLock();
+      lock.waitLock(25000);
+      try {
+        var meta = readMeta_();
+        var newRev = meta.rev + 1;
+        var now = new Date().toISOString();
+        var count = Object.keys(state.entries || {}).length;
+        writeState_(text, newRev, now, count, 'restore of rev ' + rev);
+        appendHistory_(text, newRev, now, count, 'restore of rev ' + rev);
+        Logger.log('Restored rev ' + rev + ' as rev ' + newRev);
+        return newRev;
+      } finally {
+        lock.releaseLock();
+      }
+    }
+  }
+  throw new Error('Revision ' + rev + ' not found in History');
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+
+// =====================================================================
+// Voice / text -> structured income entries (Gemini)
+// =====================================================================
+// Script Property: GEMINI_API_KEY  (Apps Script editor > Project Settings > Script properties)
+// Models are tried in order; if one fails (unknown/retired model, quota, 5xx) the next is used.
+// Change these two constants if Google retires a model name.
+var GEMINI_MODEL_PRIMARY = 'gemini-3.5-flash-lite';
+var GEMINI_MODEL_FALLBACK = 'gemini-3.8-flash';
+var GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/';
+var VOICE_MAX_AUDIO_B64 = 9000000;   // ~6.7 MB of audio; 30 s of voice is ~0.3 MB
+var VOICE_MAX_TEXT = 2000;
+var VOICE_DEFAULT_RATE = 26;
+var VOICE_ALLOWED_MIME = ['audio/webm', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg', 'audio/mp3', 'audio/flac'];
+
+var BCL_SHIFT = 'BC Liquor \u2022 Daily Shift Hours';
+var BCL_BIWEEKLY = 'BC Liquor \u2022 Bi-Weekly Pay';
+// Must match FAMILY_MEMBERS in index.html exactly.
+var VOICE_MEMBERS = [
+  { name: 'Aditya', streams: [BCL_SHIFT, BCL_BIWEEKLY, 'Uber', 'Lyft', 'Instacart', 'LED Lights Sales', 'Envision'] },
+  { name: 'Neha', streams: [BCL_SHIFT, BCL_BIWEEKLY, 'Monthly Salary'] },
+  { name: 'Namit', streams: ['Weekly Income'] },
+  { name: 'Shanaya', streams: ['Child Care Benefit'] },
+  { name: 'S.K. Surendra Katyal', streams: ['Monthly Income'] }
+];
+
+function voiceMemberNames_() {
+  return VOICE_MEMBERS.map(function (m) { return m.name; });
+}
+
+function voiceMember_(name) {
+  for (var i = 0; i < VOICE_MEMBERS.length; i++) if (VOICE_MEMBERS[i].name === name) return VOICE_MEMBERS[i];
+  return null;
+}
+
+function voiceIsoOk_(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  var y = Number(s.slice(0, 4)), m = Number(s.slice(5, 7)), d = Number(s.slice(8, 10));
+  var dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function voiceWeekday_(iso) {
+  var names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  return names[new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)))).getUTCDay()];
+}
+
+/** System instruction: the rules Gemini must follow. Pure function (unit-tested). */
+function voiceBuildSystemPrompt_(today, defaultDate) {
+  var lines = [];
+  lines.push('You are the data-entry parser for a family income tracker. The user speaks (or types) in English, Hindi, or Hinglish (Hindi/English mixed, sometimes Indian-accented). Hindi may be in Devanagari or Roman letters.');
+  lines.push('Step 1: transcribe exactly what was said into "transcript" (use Roman letters / Hinglish for Hindi words; keep numbers as digits). If the input is typed text, copy it into "transcript".');
+  lines.push('Step 2: extract every income entry the user wants to LOG into "entries". Only extract entries the user clearly stated. If they only ask a question (e.g. "is mahine kitna bana?") or say nothing usable, return entries as an empty array.');
+  lines.push('');
+  lines.push('Family members and the ONLY valid streams for each (copy stream names exactly, character for character):');
+  VOICE_MEMBERS.forEach(function (m) {
+    lines.push('- ' + m.name + ': ' + m.streams.map(function (s) { return '"' + s + '"'; }).join(', '));
+  });
+  lines.push('Name hints: Adi / Ady / Aditya = Aditya. Neha = Neha. Namit = Namit. Shanaya = Shanaya. Papa / Papaji / Surendra / S.K. / SK = "S.K. Surendra Katyal". If no member is named but the stream belongs to only one member (Uber, Lyft, Instacart, LED Lights Sales, Envision = Aditya; Monthly Salary = Neha; Weekly Income = Namit; Child Care Benefit = Shanaya; Monthly Income = S.K. Surendra Katyal), use that member. If the member is ambiguous (e.g. BC Liquor with no name), skip that entry and explain in "notes".');
+  lines.push('If two or more people share the same entry ("Aditya aur Neha dono ke 7 hours BC Liquor"), output one entry per person.');
+  lines.push('');
+  lines.push('Streams:');
+  lines.push('- "' + BCL_SHIFT + '" is HOURLY. Set "hours" to the hours worked (0 is valid and means a shift of zero hours; 0 to 24 only) and set "amount" to null: the app multiplies hours by the member\'s hourly rate (default $' + VOICE_DEFAULT_RATE + '/hr). "BC Liquor", "BCL", "liquor store", "bc likar" with hours or a shift = this stream. "saade saat" = 7.5, "dedh" = 1.5, "dhai" = 2.5, "paune" = minus 0.25.');
+  lines.push('- "' + BCL_BIWEEKLY + '" is a dollar paycheque: use it only when the user says pay, paycheque/paycheck, bi-weekly or salary for BC Liquor, with a dollar "amount" and "hours" null. If the user gives BC Liquor a dollar amount without saying pay/paycheque/bi-weekly and without hours, do not guess: skip it and say so in "notes".');
+  lines.push('- All other streams are plain dollar amounts: set "amount" and set "hours" to null. Never invent hours for them.');
+  lines.push('- "Lift", "Lyf" = Lyft. "Ubar", "Oober", "Uber Eats" = Uber. "Insta cart" = Instacart. "Invision", "En vision" = Envision. "LED", "lights" = LED Lights Sales. For Neha, "salary"/"tankhwah" = Monthly Salary.');
+  lines.push('');
+  lines.push('Amounts are in dollars (CAD). Spoken decimals: "seventy two sixty eight", "72 68", "72 point 68" and "बहत्तर अड़सठ" all mean 72.68 when it is clearly a money amount with cents; "eighty three fifty nine" = 83.59. Write amounts as plain numbers with at most 2 decimals (no $ sign, no commas). Hindi number words (ek, do, teen, char, paanch, chhe, saat, aath, nau, das, bees, pachas, sau ...) are numbers.');
+  lines.push('If the user corrects themselves ("no, make that 67.34"), keep only the final value. Do not output the same member+stream+date twice.');
+  lines.push('');
+  lines.push('Dates: write every date as YYYY-MM-DD. Today is ' + today + ' (' + voiceWeekday_(today) + '). "aaj"/"today" = ' + today + '. "kal" is ambiguous in Hindi: it means yesterday when the entry is something already done/earned ("kal Aditya ne 7 ghante kiye", "kal ka Uber"), so use yesterday (' + voiceShiftIso_(today, -1) + ') unless the user clearly talks about the future. "parso" = the day before yesterday (' + voiceShiftIso_(today, -2) + '). "yesterday" = ' + voiceShiftIso_(today, -1) + '. Weekday names ("Thursday", "guruvar") = the most recent such weekday on or before today ("last Thursday" = strictly before today). Month-day dates ("Nov 20", "20 November ko") use the year of today, or the previous year if that would be in the future. If no date is said, use ' + defaultDate + '.');
+  lines.push('');
+  lines.push('Keep "notes" short (one or two sentences, or an empty string): mention anything skipped, ambiguous, unclear audio, or assumed. Never invent entries to fill gaps. Output must match the JSON schema.');
+  return lines.join('\n');
+}
+
+function voiceShiftIso_(iso, days) {
+  var t = Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) + days * 86400000;
+  var d = new Date(t);
+  return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2);
+}
+
+/** responseSchema for generateContent. Pure function. */
+function voiceResponseSchema_() {
+  return {
+    type: 'OBJECT',
+    properties: {
+      transcript: { type: 'STRING', description: 'What the user said, transcribed.' },
+      entries: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            member: { type: 'STRING', enum: voiceMemberNames_() },
+            stream: { type: 'STRING', description: 'Exact stream name valid for that member.' },
+            hours: { type: 'NUMBER', nullable: true, description: 'Hours worked, only for the BC Liquor Daily Shift Hours stream, otherwise null.' },
+            amount: { type: 'NUMBER', nullable: true, description: 'Dollar amount for non-hourly streams, otherwise null.' },
+            date: { type: 'STRING', description: 'YYYY-MM-DD' }
+          },
+          required: ['member', 'stream', 'hours', 'amount', 'date']
+        }
+      },
+      notes: { type: 'STRING' }
+    },
+    required: ['transcript', 'entries', 'notes']
+  };
+}
+
+/** Builds the generateContent request body. Pure function. */
+function voiceBuildRequest_(opts) {
+  var parts = [];
+  var userText = 'Parse this input.';
+  if (opts.text) userText = 'Typed text to parse: """' + opts.text + '"""';
+  if (opts.audio) {
+    userText = opts.text
+      ? 'Parse the attached voice recording. A rough on-device transcript, which may contain mistakes, was: """' + opts.text + '"""'
+      : 'Parse the attached voice recording.';
+  }
+  parts.push({ text: userText });
+  if (opts.audio) parts.push({ inline_data: { mime_type: opts.mimeType, data: opts.audio } });
+  return {
+    systemInstruction: { parts: [{ text: voiceBuildSystemPrompt_(opts.today, opts.defaultDate) }] },
+    contents: [{ role: 'user', parts: parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: voiceResponseSchema_(),
+      maxOutputTokens: 2048
+    }
+  };
+}
+
+function voiceNormKey_(s) {
+  return String(s || '').toLowerCase().replace(/[\u2022\u00b7\u2013\u2014\-_.]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Map whatever stream text Gemini returned to one of the member's exact stream names (or ''). */
+function voiceResolveStream_(member, rawStream, hours) {
+  var m = voiceMember_(member);
+  if (!m) return '';
+  var raw = String(rawStream || '');
+  if (m.streams.indexOf(raw) !== -1) return raw;
+  var key = voiceNormKey_(raw);
+  for (var i = 0; i < m.streams.length; i++) if (voiceNormKey_(m.streams[i]) === key) return m.streams[i];
+  var hasBcl = m.streams.indexOf(BCL_SHIFT) !== -1;
+  if (hasBcl && /^(bc liquor|bcl|liquor|bc)( daily)?( shift)?( hours?)?$/.test(key)) return hours !== null && hours !== undefined ? BCL_SHIFT : '';
+  if (hasBcl && /bi ?weekly|paycheque|paycheck/.test(key) && /liquor|bcl|bc/.test(key)) return BCL_BIWEEKLY;
+  if (key === 'monthly income' && m.streams.indexOf('Monthly Salary') !== -1) return 'Monthly Salary';
+  if (key === 'monthly salary' && m.streams.indexOf('Monthly Income') !== -1) return 'Monthly Income';
+  return '';
+}
+
+function voiceRound2_(n) { return Math.round(n * 100) / 100; }
+
+function voiceNumOrNull_(v) {
+  if (v === null || v === undefined || v === '') return null;
+  var n = Number(v);
+  return isFinite(n) ? n : null;
+}
+
+/** Validates/normalizes Gemini's parsed JSON. Pure function: never trusts the model. */
+function voiceSanitize_(parsed, defaultDate) {
+  var out = { transcript: '', entries: [], notes: '', dropped: [] };
+  if (!parsed || typeof parsed !== 'object') return out;
+  out.transcript = String(parsed.transcript || '').trim().slice(0, 1000);
+  out.notes = String(parsed.notes || '').trim().slice(0, 500);
+  var list = Array.isArray(parsed.entries) ? parsed.entries : [];
+  list.forEach(function (e) {
+    if (!e || typeof e !== 'object') return;
+    var member = String(e.member || '').trim();
+    var mem = voiceMember_(member);
+    if (!mem) { out.dropped.push('Unknown family member "' + member.slice(0, 40) + '"'); return; }
+    var hours = voiceNumOrNull_(e.hours);
+    var amount = voiceNumOrNull_(e.amount);
+    var stream = voiceResolveStream_(member, e.stream, hours);
+    if (!stream) { out.dropped.push(member + ' has no stream "' + String(e.stream || '').slice(0, 40) + '"'); return; }
+    var date = voiceIsoOk_(e.date) ? e.date : defaultDate;
+    if (stream === BCL_SHIFT) {
+      if (hours === null) {
+        // Allow the client to convert a dollar-only shift using the member's saved rate.
+        if (amount === null || amount <= 0) { out.dropped.push(member + ' \u2022 BC Liquor shift: no hours heard'); return; }
+      } else if (hours < 0 || hours > 24) {
+        out.dropped.push(member + ' \u2022 BC Liquor shift: ' + hours + ' hours looks wrong'); return;
+      }
+      if (hours !== null) amount = null;
+    } else {
+      hours = null;
+      if (amount === null || !(amount > 0)) { out.dropped.push(member + ' \u2022 ' + stream + ': no amount heard'); return; }
+      if (amount > 1000000) { out.dropped.push(member + ' \u2022 ' + stream + ': amount looks wrong'); return; }
+      amount = voiceRound2_(amount);
+    }
+    for (var k = out.entries.length - 1; k >= 0; k--) {
+      var x = out.entries[k];
+      if (x.member === member && x.stream === stream && x.date === date) out.entries.splice(k, 1); // later value wins
+    }
+    out.entries.push({ member: member, stream: stream, hours: hours === null ? null : voiceRound2_(hours), amount: amount, date: date });
+  });
+  return out;
+}
+
+/** Extracts the JSON object from a generateContent response. Pure function. */
+function voiceExtractJson_(resp) {
+  var cands = resp && resp.candidates;
+  if (!cands || !cands.length) return null;
+  var parts = (cands[0].content && cands[0].content.parts) || [];
+  var text = '';
+  for (var i = 0; i < parts.length; i++) if (typeof parts[i].text === 'string' && !parts[i].thought) text += parts[i].text;
+  text = text.trim();
+  if (!text) return null;
+  text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try { return JSON.parse(text); } catch (err) { /* fall through */ }
+  var a = text.indexOf('{'), b = text.lastIndexOf('}');
+  if (a !== -1 && b > a) { try { return JSON.parse(text.substring(a, b + 1)); } catch (err2) { return null; } }
+  return null;
+}
+
+function voiceCallGemini_(model, apiKey, requestBody) {
+  var res = UrlFetchApp.fetch(GEMINI_ENDPOINT + encodeURIComponent(model) + ':generateContent', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-goog-api-key': apiKey },
+    payload: JSON.stringify(requestBody),
+    muteHttpExceptions: true
+  });
+  return { status: res.getResponseCode(), text: res.getContentText() };
+}
+
+function voiceParse_(body) {
+  var apiKey = String(PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY') || '').trim();
+  if (!apiKey) return { ok: false, error: 'no_api_key' };
+
+  var text = typeof body.text === 'string' ? body.text.trim().slice(0, VOICE_MAX_TEXT) : '';
+  var audio = typeof body.audio === 'string' ? body.audio.replace(/^data:[^,]*,/, '').replace(/\s+/g, '') : '';
+  var mimeType = '';
+  if (audio) {
+    if (audio.length > VOICE_MAX_AUDIO_B64) return { ok: false, error: 'bad_audio', detail: 'too_large' };
+    if (!/^[A-Za-z0-9+\/]+={0,2}$/.test(audio)) return { ok: false, error: 'bad_audio', detail: 'not_base64' };
+    mimeType = String(body.mimeType || '').toLowerCase().split(';')[0].trim();
+    if (VOICE_ALLOWED_MIME.indexOf(mimeType) === -1) return { ok: false, error: 'bad_audio', detail: 'mime' };
+  }
+  if (!audio && !text) return { ok: false, error: 'empty_input' };
+
+  var today = voiceIsoOk_(body.today) ? body.today : new Date().toISOString().slice(0, 10);
+  var defaultDate = voiceIsoOk_(body.defaultDate) ? body.defaultDate : today;
+  var request = voiceBuildRequest_({ text: text, audio: audio, mimeType: mimeType, today: today, defaultDate: defaultDate });
+
+  var models = [GEMINI_MODEL_PRIMARY];
+  if (GEMINI_MODEL_FALLBACK && GEMINI_MODEL_FALLBACK !== GEMINI_MODEL_PRIMARY) models.push(GEMINI_MODEL_FALLBACK);
+  var lastStatus = 0;
+  var lastDetail = '';
+  for (var i = 0; i < models.length; i++) {
+    var r;
+    try {
+      r = voiceCallGemini_(models[i], apiKey, request);
+    } catch (err) {
+      lastStatus = -1;
+      lastDetail = String((err && err.message) || err).split(apiKey).join('***').slice(0, 200);
+      continue;
+    }
+    lastStatus = r.status;
+    if (r.status === 400 || r.status === 401 || r.status === 403) {
+      // A bad key / blocked request will not be fixed by another model, except an unsupported-model 400.
+      var msg = '';
+      try { msg = String((JSON.parse(r.text).error || {}).message || ''); } catch (e1) {}
+      if (/API key|permission|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg) || r.status !== 400) {
+        return { ok: false, error: 'gemini_error', status: r.status, detail: msg.replace(apiKey, '***').slice(0, 160) };
+      }
+      continue;
+    }
+    if (r.status !== 200) continue; // 404 retired model, 429 quota, 5xx -> try next model
+    var resp;
+    try { resp = JSON.parse(r.text); } catch (e2) { continue; }
+    var parsed = voiceExtractJson_(resp);
+    if (!parsed) continue;
+    var clean = voiceSanitize_(parsed, defaultDate);
+    return { ok: true, transcript: clean.transcript, entries: clean.entries, notes: clean.notes, dropped: clean.dropped, model: models[i] };
+  }
+  return { ok: false, error: 'gemini_error', status: lastStatus, detail: lastDetail };
+}
+
+/**
+ * Editor helper: run once from the Apps Script editor (Run > testVoiceParse) AFTER adding the
+ * GEMINI_API_KEY script property. It triggers the one-time "connect to an external service"
+ * permission prompt and logs a sample parse of typed text. It saves nothing.
+ */
+function testVoiceParse() {
+  var today = new Date().toISOString().slice(0, 10);
+  var out = voiceParse_({ text: 'aaj Aditya ke saat ghante BC Liquor aur pachas dollar Uber, Neha ke 7 hours', today: today });
+  Logger.log(JSON.stringify(out));
+  return out;
+}
+
+
+// =====================================================================
+// Phone reminders via ntfy (time-driven triggers on Google's servers)
+// =====================================================================
+// Run installReminderTriggers() from the Apps Script editor (safe to rerun). It:
+//   1. removes any earlier reminder triggers and recreates them (idempotent),
+//   2. does NOT write NTFY_TOPIC — set that Script Property yourself (the repo is public),
+//   3. creates triggers in America/Vancouver time:
+//        reminderNightly  21:30  -> push if TODAY has no entries
+//        reminderFollowup 23:00  -> push if TODAY still has no entries
+//        reminderMorning  11:00  -> push if YESTERDAY had no entries
+//        reminderWeekly   Mon 08:00 -> last Mon–Sun totals per person, per job, and grand total
+// testNtfy() sends one test push right away, whatever is logged.
+// These functions only READ the State sheet; they never change app data.
+// Apps Script clock triggers fire within +/-15 minutes of the chosen minute.
+
+// Never hard-code a topic. NTFY_TOPIC is read from Script Properties only.
+// This placeholder is recognized so a redacted copy can never be published as the topic.
+var NTFY_TOPIC_PLACEHOLDER = 'REPLACE_WITH_TOPIC_FROM_SCRIPT_PROPERTY';
+var NTFY_SERVER = 'https://ntfy.sh/';
+var REMINDER_APP_URL = 'https://akatyal0207-alt.github.io/family-income/';
+var REMINDER_TZ = 'America/Vancouver';
+var REMINDER_HANDLERS = ['reminderNightly', 'reminderFollowup', 'reminderMorning', 'reminderWeekly'];
+
+/** Run once from the editor. Recreates reminder triggers (safe to rerun). Does not write NTFY_TOPIC. */
+function installReminderTriggers() {
+  var props = PropertiesService.getScriptProperties();
+  var existingTopic = String(props.getProperty('NTFY_TOPIC') || '').trim();
+  if (!existingTopic || existingTopic === NTFY_TOPIC_PLACEHOLDER) {
+    if (existingTopic === NTFY_TOPIC_PLACEHOLDER) props.deleteProperty('NTFY_TOPIC');
+    Logger.log('NTFY_TOPIC is not set. Add it under Project Settings > Script properties. Triggers were still installed.');
+  }
+  var removed = 0;
+  var existing = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < existing.length; i++) {
+    if (REMINDER_HANDLERS.indexOf(existing[i].getHandlerFunction()) !== -1) {
+      ScriptApp.deleteTrigger(existing[i]);
+      removed++;
+    }
+  }
+  ScriptApp.newTrigger('reminderNightly').timeBased().everyDays(1).atHour(21).nearMinute(30).inTimezone(REMINDER_TZ).create();
+  ScriptApp.newTrigger('reminderFollowup').timeBased().everyDays(1).atHour(23).nearMinute(0).inTimezone(REMINDER_TZ).create();
+  ScriptApp.newTrigger('reminderMorning').timeBased().everyDays(1).atHour(11).nearMinute(0).inTimezone(REMINDER_TZ).create();
+  // Monday ~8:00 America/Vancouver. Clock triggers fire within about ±15 minutes.
+  ScriptApp.newTrigger('reminderWeekly').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8).nearMinute(0).inTimezone(REMINDER_TZ).create();
+  var msg = 'Reminders installed: removed ' + removed + ' old trigger(s); created reminderNightly 21:30, reminderFollowup 23:00, reminderMorning 11:00, reminderWeekly Monday 08:00 (' + REMINDER_TZ + '). NTFY_TOPIC was not changed.';
+  Logger.log(msg);
+  return msg;
+}
+
+function reminderNightly() { return reminderCheck_('nightly', 0); }
+function reminderFollowup() { return reminderCheck_('followup', 0); }
+function reminderMorning() { return reminderCheck_('morning', -1); }
+
+/** Monday morning: push last Mon–Sun totals (per person, per job, grand total). Reads state only. */
+function reminderWeekly() {
+  var today = reminderTodayIso_();
+  var text = weeklySummaryText_(readState_().state, today);
+  var res = reminderSendPush_(text, 'Family Income — last week');
+  var out = { kind: 'weekly', date: today, sent: res.ok, status: res.status, detail: res.detail || '' };
+  Logger.log(JSON.stringify(out));
+  return out;
+}
+
+/** Editor helper: sends a test push immediately, regardless of logged entries. */
+function testNtfy() {
+  var res = reminderSendPush_('Test: Family Income reminders are connected to this phone.');
+  Logger.log(JSON.stringify(res));
+  return res;
+}
+
+function reminderTodayIso_() {
+  return Utilities.formatDate(new Date(), REMINDER_TZ, 'yyyy-MM-dd');
+}
+
+function reminderShiftIso_(iso, days) {
+  var t = Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) + days * 86400000;
+  var d = new Date(t);
+  return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2);
+}
+
+/** "Wed Dec 9" */
+function reminderLabel_(iso) {
+  var days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var d = new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))));
+  return days[d.getUTCDay()] + ' ' + months[d.getUTCMonth()] + ' ' + d.getUTCDate();
+}
+
+/**
+ * Counts the non-deleted entries for one date. The app deletes an entry by removing its key
+ * from state.entries, so normally a deleted entry is simply absent. Defensively, an entry that
+ * carries a deleted marker (deleted / isDeleted = true, or logged = false) is not counted.
+ */
+function reminderCountEntries_(state, iso) {
+  var entries = (state && state.entries) || {};
+  var n = 0;
+  Object.keys(entries).forEach(function (k) {
+    var e = entries[k];
+    if (!e || typeof e !== 'object') return;
+    var d = (typeof e.date === 'string' && e.date) ? e.date : String(k).split('__')[0];
+    if (d !== iso) return;
+    if (e.deleted === true || e.isDeleted === true || e.logged === false) return;
+    n++;
+  });
+  return n;
+}
+
+function reminderMessage_(kind, iso) {
+  var label = reminderLabel_(iso);
+  if (kind === 'followup') return 'Second reminder: still no entries for ' + label + ' \u2014 tap to open and log today\'s income.';
+  if (kind === 'morning') return 'Yesterday (' + label + ') wasn\'t logged \u2014 tap to open and log it.';
+  return 'No entries yet for ' + label + ' \u2014 tap to open and log today\'s income.';
+}
+
+function reminderCheck_(kind, dayOffset) {
+  var iso = reminderShiftIso_(reminderTodayIso_(), dayOffset);
+  var state = readState_().state;
+  var count = reminderCountEntries_(state, iso);
+  var out;
+  if (count > 0) {
+    out = { kind: kind, date: iso, entries: count, sent: false };
+  } else {
+    var res = reminderSendPush_(reminderMessage_(kind, iso));
+    out = { kind: kind, date: iso, entries: 0, sent: res.ok, status: res.status };
+  }
+  Logger.log(JSON.stringify(out));
+  return out;
+}
+
+function reminderTopic_() {
+  var topic = String(PropertiesService.getScriptProperties().getProperty('NTFY_TOPIC') || '').trim();
+  if (!topic || topic === NTFY_TOPIC_PLACEHOLDER || topic.indexOf('REPLACE_') === 0) return '';
+  return topic;
+}
+
+function reminderSendPush_(message, title) {
+  var topic = reminderTopic_();
+  if (!topic) return { ok: false, status: 0, detail: 'no_topic' };
+  try {
+    var res = UrlFetchApp.fetch(NTFY_SERVER + encodeURIComponent(topic), {
+      method: 'post',
+      contentType: 'text/plain; charset=utf-8',
+      payload: message,
+      headers: {
+        'Title': title || 'Family Income',
+        'Click': REMINDER_APP_URL,
+        'Tags': 'moneybag',
+        'Priority': 'default'
+      },
+      muteHttpExceptions: true
+    });
+    var status = res.getResponseCode();
+    return { ok: status >= 200 && status < 300, status: status };
+  } catch (err) {
+    return { ok: false, status: -1, detail: String((err && err.message) || err).split(topic).join('***').slice(0, 200) };
+  }
+}
+
+/**
+ * Most recently completed Monday–Sunday, as ISO dates.
+ * On Monday this is the week that ended yesterday. Pure function.
+ */
+function lastCompleteWeek_(todayIso) {
+  var dow = new Date(Date.UTC(Number(todayIso.slice(0, 4)), Number(todayIso.slice(5, 7)) - 1, Number(todayIso.slice(8, 10)))).getUTCDay();
+  var daysBackToSunday = dow === 0 ? 7 : dow;
+  var sunday = voiceShiftIso_(todayIso, -daysBackToSunday);
+  var monday = voiceShiftIso_(sunday, -6);
+  return { start: monday, end: sunday };
+}
+
+function weeklyCents_(n) { return Math.round((Number(n) || 0) * 100); }
+
+function weeklyMoney_(cents) {
+  var neg = cents < 0;
+  var v = Math.abs(cents);
+  var dollars = Math.floor(v / 100);
+  var frac = ('0' + (v % 100)).slice(-2);
+  var withCommas = String(dollars).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (neg ? '-$' : '$') + withCommas + '.' + frac;
+}
+
+/**
+ * Plain-text weekly summary. Pure: does not read the sheet or Script Properties.
+ * Includes every family member (even $0) and only jobs that earned money.
+ */
+function weeklySummaryText_(state, todayIso) {
+  var range = lastCompleteWeek_(todayIso);
+  var entries = (state && state.entries) || {};
+  var byMember = {};
+  var grand = 0;
+  Object.keys(entries).forEach(function (k) {
+    var e = entries[k];
+    if (!e || typeof e !== 'object') return;
+    if (e.deleted === true || e.isDeleted === true || e.logged === false) return;
+    var d = (typeof e.date === 'string' && e.date) ? e.date : String(k).split('__')[0];
+    if (d < range.start || d > range.end) return;
+    var cents = weeklyCents_(e.amount);
+    if (!(cents > 0)) return;
+    var parts = String(k).split('__');
+    var member = e.member || parts[1] || 'Unknown';
+    var stream = e.stream || parts.slice(2).join('__') || 'Other';
+    if (!byMember[member]) byMember[member] = { total: 0, streams: {} };
+    byMember[member].total += cents;
+    byMember[member].streams[stream] = (byMember[member].streams[stream] || 0) + cents;
+    grand += cents;
+  });
+
+  var order = voiceMemberNames_().slice();
+  Object.keys(byMember).forEach(function (name) {
+    if (order.indexOf(name) === -1) order.push(name);
+  });
+
+  var lines = [];
+  lines.push('Last week (' + reminderLabel_(range.start) + ' – ' + reminderLabel_(range.end) + ')');
+  lines.push('');
+  order.forEach(function (name) {
+    var bucket = byMember[name] || { total: 0, streams: {} };
+    lines.push(name + ': ' + weeklyMoney_(bucket.total));
+    var streams = Object.keys(bucket.streams).sort(function (a, b) { return bucket.streams[b] - bucket.streams[a]; });
+    streams.forEach(function (stream) {
+      lines.push('• ' + stream + ': ' + weeklyMoney_(bucket.streams[stream]));
+    });
+    lines.push('');
+  });
+  lines.push('Grand total: ' + weeklyMoney_(grand));
+  return lines.join('\n');
+}
