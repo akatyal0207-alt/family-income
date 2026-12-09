@@ -135,10 +135,12 @@
             <div id="vaCard" class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2">
                 <div class="flex items-center justify-between gap-3">
                     <div class="flex items-center gap-2.5 min-w-0">
-                        <span class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-base shrink-0" aria-hidden="true">🎙️</span>
+                        <button type="button" id="vaCardMic" data-action="va-mic" aria-label="Speak"
+                            class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-base shrink-0">🎙️</button>
                         <div class="min-w-0">
                             <h2 class="text-sm font-extrabold text-slate-900 leading-tight">Voice &amp; Smart Assistant</h2>
                             <p class="text-[11px] text-slate-500 leading-tight truncate">Speak or type to log or ask</p>
+                            <button type="button" id="vaHelpBtn" data-action="va-examples" class="mt-0.5 text-[11px] font-extrabold text-emerald-700">What can I say?</button>
                         </div>
                     </div>
                     <select id="vaLangSelect" aria-label="Speech language"
@@ -968,12 +970,9 @@
     <!-- ===================================================================== -->
     <!-- TOAST NOTIFICATION                                                    -->
     <!-- ===================================================================== -->
-    <div id="vaDock" class="fixed bottom-5 right-4 z-40 flex flex-col items-end gap-2">
-        <button type="button" data-action="va-examples" class="px-3 py-1.5 rounded-full bg-white border border-slate-200 shadow-md text-[11px] font-extrabold text-slate-800">
-            What can I say?
-        </button>
+    <div id="vaDock" class="fixed bottom-4 right-4 z-40 w-14 h-14 pointer-events-none">
         <button type="button" id="vaFab" data-action="va-mic" aria-label="Speak"
-            class="w-14 h-14 rounded-full bg-slate-900 text-white text-2xl shadow-lg">
+            class="pointer-events-auto absolute inset-0 rounded-full bg-slate-900 text-white text-2xl shadow-lg">
             🎤
         </button>
     </div>
@@ -3885,10 +3884,15 @@
             // ---------------- Speech (Web Speech API) ----------------
             function vaSetMicStatus(msg, tone) {
                 const el = document.getElementById('vaMicStatus');
-                if (!el) return;
-                if (!msg) { el.classList.add('hidden'); el.textContent = ''; return; }
-                el.className = `text-xs font-semibold rounded-xl px-3 py-2 ${tone === 'error' ? 'bg-rose-50 text-rose-800 border border-rose-200' : tone === 'live' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-slate-50 text-slate-700 border border-slate-200'}`;
-                el.textContent = msg;
+                if (el) {
+                    if (!msg) { el.classList.add('hidden'); el.textContent = ''; }
+                    else {
+                        el.className = `text-xs font-semibold rounded-xl px-3 py-2 ${tone === 'error' ? 'bg-rose-50 text-rose-800 border border-rose-200' : tone === 'live' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-slate-50 text-slate-700 border border-slate-200'}`;
+                        el.classList.remove('hidden');
+                        el.textContent = msg;
+                    }
+                }
+                if (tone === 'error' && msg) showToast(msg);
             }
 
             function vaTickListen() {
@@ -3923,15 +3927,22 @@
             }
 
             function vaUpdateMicBtn() {
+                const active = vaState.recording || vaState.listening;
+                const label = active ? 'Stop listening' : 'Speak';
                 const btn = document.getElementById('vaFab');
                 if (btn) {
-                    const active = vaState.recording || vaState.listening;
                     btn.disabled = Boolean(vaState.thinking);
                     btn.textContent = vaState.thinking ? '…' : (active ? '⏹' : '🎤');
-                    btn.setAttribute('aria-label', active ? 'Stop listening' : 'Speak');
-                    btn.className = active
-                        ? 'w-14 h-14 rounded-full bg-rose-600 text-white text-xl font-extrabold shadow-lg va-pulse'
-                        : 'w-14 h-14 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-2xl shadow-lg';
+                    btn.setAttribute('aria-label', label);
+                    btn.className = 'pointer-events-auto absolute inset-0 rounded-full text-white shadow-lg ' + (active
+                        ? 'bg-rose-600 text-xl font-extrabold va-pulse'
+                        : 'bg-slate-900 hover:bg-slate-800 text-2xl');
+                }
+                const card = document.getElementById('vaCardMic');
+                if (card) {
+                    card.disabled = Boolean(vaState.thinking);
+                    card.textContent = active ? '⏹' : '🎙️';
+                    card.setAttribute('aria-label', label);
                 }
                 vaSyncListenPanel();
             }
