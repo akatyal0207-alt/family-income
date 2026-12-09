@@ -767,27 +767,49 @@ function reminderTopic_() {
   return topic;
 }
 
+function reminderPostNtfy_(topic, message, title) {
+  var res = UrlFetchApp.fetch(NTFY_SERVER + encodeURIComponent(topic), {
+    method: 'post',
+    contentType: 'text/plain; charset=utf-8',
+    payload: message,
+    headers: {
+      'Title': title || 'Family Income',
+      'Click': REMINDER_APP_URL,
+      'Tags': 'moneybag',
+      'Priority': 'default'
+    },
+    muteHttpExceptions: true
+  });
+  var status = res.getResponseCode();
+  return { ok: status >= 200 && status < 300, status: status };
+}
+
 function reminderSendPush_(message, title) {
   var topic = reminderTopic_();
   if (!topic) return { ok: false, status: 0, detail: 'no_topic' };
+  var last;
   try {
-    var res = UrlFetchApp.fetch(NTFY_SERVER + encodeURIComponent(topic), {
-      method: 'post',
-      contentType: 'text/plain; charset=utf-8',
-      payload: message,
-      headers: {
-        'Title': title || 'Family Income',
-        'Click': REMINDER_APP_URL,
-        'Tags': 'moneybag',
-        'Priority': 'default'
-      },
-      muteHttpExceptions: true
-    });
-    var status = res.getResponseCode();
-    return { ok: status >= 200 && status < 300, status: status };
+    last = reminderPostNtfy_(topic, message, title);
   } catch (err) {
     return { ok: false, status: -1, detail: String((err && err.message) || err).split(topic).join('***').slice(0, 200) };
   }
+  // ntfy.sh returns 429 to Apps Script because many scripts share Google's egress IPs.
+  // One retry after ~2s. Web push is the primary reminder path; ntfy is the fallback.
+  if (last.status === 429) {
+    Logger.log('ntfy HTTP 429 (rate limited on shared Google IPs). Web push is the primary path. Retrying ntfy once after 2 seconds.');
+    Utilities.sleep(2000);
+    try {
+      last = reminderPostNtfy_(topic, message, title);
+    } catch (err2) {
+      return { ok: false, status: -1, detail: String((err2 && err2.message) || err2).split(topic).join('***').slice(0, 200) };
+    }
+    if (last.status === 429) {
+      Logger.log('ntfy HTTP 429 again after the retry. This ntfy message was not delivered. Web push is the primary reminder path.');
+    } else {
+      Logger.log('ntfy retry finished with HTTP ' + last.status + '.');
+    }
+  }
+  return last;
 }
 
 /**
@@ -863,13 +885,18 @@ function weeklySummaryText_(state, todayIso) {
 // =====================================================================
 // Daily Drive backup of the state JSON (keeps the last BACKUP_KEEP files)
 // =====================================================================
-// Uses the narrow drive.file scope: the script can only see files it created.
-// Run installReminderTriggers() (or installBackupTrigger()) once after pasting.
-// DRIVE_BACKUP_FOLDER_ID is stored when the folder is created. Do not hard-code an id.
+// drive.file only — NOT the full https://www.googleapis.com/auth/drive scope.
+// DriveApp.createFolder / getFolderById declare that broad scope and throw even
+// when drive.file is authorized. These calls use Drive REST v3 through
+// UrlFetchApp and ScriptApp.getOAuthToken(), which is limited to files this
+// script created. DRIVE_BACKUP_FOLDER_ID is stored when the folder is created.
 
 var BACKUP_HANDLER = 'backupStateDaily';
 var BACKUP_KEEP = 60;
 var BACKUP_FOLDER_NAME = 'Family Income Backups';
+var DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+var DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+var DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 function installBackupTrigger_() {
   var existing = ScriptApp.getProjectTriggers();
@@ -900,30 +927,116 @@ function backupNamesToTrash_(names, keep) {
   return mine.slice(0, mine.length - limit);
 }
 
-function backupFolder_() {
-  var props = PropertiesService.getScriptProperties();
-  var id = String(props.getProperty('DRIVE_BACKUP_FOLDER_ID') || '').trim();
-  if (id) {
-    try { return DriveApp.getFolderById(id); } catch (err) { /* create a new one */ }
-  }
-  var folder = DriveApp.createFolder(BACKUP_FOLDER_NAME);
-  props.setProperty('DRIVE_BACKUP_FOLDER_ID', folder.getId());
-  return folder;
+function driveFetch_(url, options) {
+  var opts = options || {};
+  var req = {
+    method: opts.method || 'get',
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true
+  };
+  if (opts.contentType) req.contentType = opts.contentType;
+  if (opts.payload != null) req.payload = opts.payload;
+  var res = UrlFetchApp.fetch(url, req);
+  var code = res.getResponseCode();
+  var text = res.getContentText() || '';
+  var body = null;
+  if (text) { try { body = JSON.parse(text); } catch (e1) { body = null; } }
+  return { code: code, body: body, text: text };
 }
 
-function backupTrimFolder_(folder) {
+function driveError_(res, what) {
+  var msg = (res.body && res.body.error && res.body.error.message) || res.text || '';
+  return new Error('Drive ' + what + ' failed: HTTP ' + res.code + ' ' + String(msg).slice(0, 180));
+}
+
+/** True when this script can still see the folder it created. 404 means recreate. Other errors throw. */
+function driveFolderOk_(id) {
+  var res = driveFetch_(DRIVE_FILES_URL + '/' + encodeURIComponent(id) + '?fields=id,mimeType,trashed', { method: 'get' });
+  if (res.code === 404) return false;
+  if (res.code < 200 || res.code >= 300) throw driveError_(res, 'folder lookup');
+  return !!(res.body && res.body.id === id && res.body.trashed !== true && res.body.mimeType === DRIVE_FOLDER_MIME);
+}
+
+function driveCreateFolder_() {
+  var res = driveFetch_(DRIVE_FILES_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ name: BACKUP_FOLDER_NAME, mimeType: DRIVE_FOLDER_MIME })
+  });
+  if (res.code < 200 || res.code >= 300 || !res.body || !res.body.id) throw driveError_(res, 'create folder');
+  return String(res.body.id);
+}
+
+/** Multipart upload. parents is a folder this script created, which drive.file allows. */
+function driveCreateFile_(folderId, name, text) {
+  var boundary = 'fi' + String(Utilities.getUuid() || 'backup').replace(/[^A-Za-z0-9]/g, '');
+  var meta = JSON.stringify({ name: name, parents: [folderId], mimeType: 'text/plain' });
+  var body = '--' + boundary + '\r\n'
+    + 'Content-Type: application/json; charset=UTF-8\r\n\r\n'
+    + meta + '\r\n'
+    + '--' + boundary + '\r\n'
+    + 'Content-Type: text/plain; charset=UTF-8\r\n\r\n'
+    + text + '\r\n'
+    + '--' + boundary + '--';
+  var res = driveFetch_(DRIVE_UPLOAD_URL, {
+    method: 'post',
+    contentType: 'multipart/related; boundary=' + boundary,
+    payload: body
+  });
+  if (res.code < 200 || res.code >= 300 || !res.body || !res.body.id) throw driveError_(res, 'upload');
+  return String(res.body.id);
+}
+
+/** Lists files in the script's folder. drive.file only returns files this script created. */
+function driveListCreated_(folderId) {
+  var files = [];
+  var pageToken = '';
+  var parent = String(folderId).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  do {
+    var q = "'" + parent + "' in parents and trashed = false";
+    var url = DRIVE_FILES_URL
+      + '?pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,name)')
+      + '&q=' + encodeURIComponent(q);
+    if (pageToken) url += '&pageToken=' + encodeURIComponent(pageToken);
+    var res = driveFetch_(url, { method: 'get' });
+    if (res.code < 200 || res.code >= 300) throw driveError_(res, 'list');
+    var batch = (res.body && res.body.files) || [];
+    for (var i = 0; i < batch.length; i++) files.push(batch[i]);
+    pageToken = (res.body && res.body.nextPageToken) || '';
+  } while (pageToken);
+  return files;
+}
+
+function driveTrash_(fileId) {
+  var res = driveFetch_(DRIVE_FILES_URL + '/' + encodeURIComponent(fileId) + '?fields=id', {
+    method: 'patch',
+    contentType: 'application/json',
+    payload: JSON.stringify({ trashed: true })
+  });
+  if (res.code < 200 || res.code >= 300) throw driveError_(res, 'trash');
+}
+
+function backupFolderId_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = String(props.getProperty('DRIVE_BACKUP_FOLDER_ID') || '').trim();
+  if (id && driveFolderOk_(id)) return id;
+  var created = driveCreateFolder_();
+  props.setProperty('DRIVE_BACKUP_FOLDER_ID', created);
+  return created;
+}
+
+function backupTrimFolder_(folderId) {
+  var files = driveListCreated_(folderId);
   var names = [];
   var byName = {};
-  var it = folder.getFiles();
-  while (it.hasNext()) {
-    var file = it.next();
-    var name = String(file.getName());
+  files.forEach(function (f) {
+    var name = String((f && f.name) || '');
     names.push(name);
     if (!byName[name]) byName[name] = [];
-    byName[name].push(file);
-  }
+    if (f && f.id) byName[name].push(String(f.id));
+  });
   backupNamesToTrash_(names, BACKUP_KEEP).forEach(function (name) {
-    (byName[name] || []).forEach(function (file) { file.setTrashed(true); });
+    (byName[name] || []).forEach(function (id) { driveTrash_(id); });
   });
 }
 
@@ -938,10 +1051,10 @@ function backupStateDaily() {
     exportedAt: stamp,
     state: cur.state || { entries: {} }
   });
-  var folder = backupFolder_();
-  folder.createFile(name, payload, MimeType.PLAIN_TEXT);
-  backupTrimFolder_(folder);
-  var out = { ok: true, name: name };
+  var folderId = backupFolderId_();
+  driveCreateFile_(folderId, name, payload);
+  backupTrimFolder_(folderId);
+  var out = { ok: true, name: name, folderId: folderId };
   Logger.log(JSON.stringify(out));
   return out;
 }

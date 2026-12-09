@@ -11,9 +11,9 @@ The GitHub repo is public. Do not paste the ntfy topic, sync key, Gemini key, VA
 - `https://www.googleapis.com/auth/spreadsheets` (already used)
 - `https://www.googleapis.com/auth/script.external_request` (already used)
 - `https://www.googleapis.com/auth/script.scriptapp` (already used)
-- `https://www.googleapis.com/auth/drive.file` (**new** — daily backup folder and files the script itself creates)
+- `https://www.googleapis.com/auth/drive.file` (daily backup). This is the narrow scope already in the manifest. Do not add `https://www.googleapis.com/auth/drive`.
 
-The first time you run `installReminderTriggers` or `backupStateDaily` after pasting, Google will ask you to allow Drive file access. `drive.file` does not grant access to the rest of your Drive.
+Backups call the Drive REST API with `ScriptApp.getOAuthToken()`, not `DriveApp`. `drive.file` can create a folder and can list, upload, and trash only the files this script created in that folder. No broader Drive consent.
 
 Web Push does not add a scope. Signing is done inside the script.
 
