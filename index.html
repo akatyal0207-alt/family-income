@@ -132,13 +132,13 @@
             <!-- ================================================================= -->
             <!-- VOICE & SMART ASSISTANT (log entries or ask about past totals)    -->
             <!-- ================================================================= -->
-            <div id="vaCard" class="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-3">
-                <div class="flex items-start justify-between gap-3">
-                    <div class="flex items-start gap-2.5 min-w-0">
-                        <span class="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-lg shrink-0" aria-hidden="true">🎙️</span>
+            <div id="vaCard" class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-2">
+                <div class="flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-base shrink-0" aria-hidden="true">🎙️</span>
                         <div class="min-w-0">
-                            <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Voice &amp; Smart Assistant</h2>
-                            <p class="text-xs text-slate-500">Speak or type in English, Hindi or Hinglish. Log, change, or delete entries — nothing is saved until you confirm. Questions (“how much did Aditya make this week?”, “Is mahine Uber se kitna bana?”) are answered on this phone from saved entries, including offline.</p>
+                            <h2 class="text-sm font-extrabold text-slate-900 leading-tight">Voice &amp; Smart Assistant</h2>
+                            <p class="text-[11px] text-slate-500 leading-tight truncate">Speak or type to log or ask</p>
                         </div>
                     </div>
                     <select id="vaLangSelect" aria-label="Speech language"
@@ -164,7 +164,6 @@
                         Clear
                     </button>
                 </div>
-                <p class="text-[11px] text-slate-500">The microphone button stays at the bottom of every tab.</p>
 
                 <p id="vaMicStatus" class="hidden text-xs font-semibold rounded-xl px-3 py-2"></p>
 
