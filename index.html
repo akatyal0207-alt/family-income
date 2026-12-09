@@ -136,7 +136,7 @@
                         <span class="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-lg shrink-0" aria-hidden="true">🎙️</span>
                         <div class="min-w-0">
                             <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Voice &amp; Smart Assistant</h2>
-                            <p class="text-xs text-slate-500">Speak or type in English, Hindi or Hinglish. Log entries (you confirm before anything saves) or ask about past totals.</p>
+                            <p class="text-xs text-slate-500">Speak or type in English, Hindi or Hinglish. Log, change, or delete entries — nothing is saved until you confirm. Questions (“how much did Aditya make this week?”, “Is mahine Uber se kitna bana?”) are answered on this phone from saved entries, including offline.</p>
                         </div>
                     </div>
                     <select id="vaLangSelect" aria-label="Speech language"
@@ -193,6 +193,18 @@
                     <button type="button" data-action="va-chip" data-text="This week Aditya Uber total?"
                         class="shrink-0 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] font-bold whitespace-nowrap">
                         ❓ This week Aditya Uber total?
+                    </button>
+                    <button type="button" data-action="va-chip" data-text="how much did Aditya make this week?"
+                        class="shrink-0 px-3 py-1.5 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] font-bold whitespace-nowrap">
+                        ❓ How much did Aditya make this week?
+                    </button>
+                    <button type="button" data-action="va-chip" data-text="delete Neha's BC Liquor yesterday"
+                        class="shrink-0 px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-[11px] font-bold whitespace-nowrap">
+                        🗑️ delete Neha's BC Liquor yesterday
+                    </button>
+                    <button type="button" data-action="va-chip" data-text="change Aditya Uber to 80"
+                        class="shrink-0 px-3 py-1.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold whitespace-nowrap">
+                        ✏️ change Aditya Uber to 80
                     </button>
                 </div>
 
@@ -2801,7 +2813,7 @@
             }
 
             function vaIsQuestion(norm) {
-                const hasQ = /\?/.test(norm) || /\b(kitna|kitne|kitni|kitnaa|kitney|how much|how many|total|kya|kyaa|check|missing|miss|ho gayi|ho gai|ho gaye|ho gya|ho gayi thi|hui|hue|show|batao|bata|btao|dikhao|what|whats|what's|summary|earned|earn|kamaya|kamaye|kamai|kamayi|bana|bane|bani|aaye|aaya|aya|aye|mila|mile|mili|did|were|was|tell|report|baki|baaki|pending|entries|completed|complete)\b/.test(norm);
+                const hasQ = /\?/.test(norm) || /\b(kitna|kitne|kitni|kitnaa|kitney|how much|how many|total|kya|kyaa|check|missing|miss|ho gayi|ho gai|ho gaye|ho gya|ho gayi thi|hui|hue|show|batao|bata|btao|dikhao|what|whats|what's|summary|earned|earn|kamaya|kamaye|kamaaya|kamai|kamayi|bana|bane|bani|banaya|banayi|aaye|aaya|aya|aye|mila|mile|mili|did|were|was|tell|report|baki|baaki|pending|entries|completed|complete)\b/.test(norm);
                 const hasLog = /\b(daal|dal|daalo|dalo|daaldo|daldo|add|log|save|likh|likho|likhdo|likh do|jod|jodo|jod do|enter|record|put|note|kar do|kardo|karo|set)\b/.test(norm);
                 const hasUnitQty = new RegExp(`(\\$\\d|\\d+(?:\\.\\d+)?\\s*(?:${VA_UNIT_HOURS.slice(3, -1)}|${VA_UNIT_DOLLARS.slice(3, -1)})\\b)`).test(norm);
                 if (hasLog && hasUnitQty) return false;
@@ -3125,41 +3137,11 @@
             }
 
             function vaAnswerQuestion(q) {
-                const todayISO = getTodayISO();
-                const { start, end } = q.period;
-                const records = getAllEntriesArray()
-                    .filter(e => e.date >= start && e.date <= end)
-                    .filter(e => !q.members.length || q.members.includes(e.member))
-                    .filter(e => !q.streams.length || q.streams.includes(e.stream))
-                    .filter(e => (Number(e.amount) || 0) > 0 || (Number(e.hours) || 0) > 0)
-                    .sort((a, b) => a.date.localeCompare(b.date) || a.member.localeCompare(b.member));
-                const total = vaRound2(records.reduce((s, e) => s + (Number(e.amount) || 0), 0));
-                const hours = records.reduce((s, e) => s + (Number(e.hours) || 0), 0);
-                const byMember = {};
-                const byStream = {};
-                records.forEach(e => {
-                    byMember[e.member] = vaRound2((byMember[e.member] || 0) + e.amount);
-                    byStream[e.stream] = vaRound2((byStream[e.stream] || 0) + e.amount);
-                });
-                let check = null;
-                if (q.weekdayCheck && q.weekday !== null) {
-                    const days = [];
-                    let d = start;
-                    const stop = end < todayISO ? end : todayISO;
-                    while (d <= stop) {
-                        if (parseLocalDate(d).getDay() === q.weekday) days.push(d);
-                        d = shiftDateISO(d, 1);
-                    }
-                    const who = q.members.length ? q.members : FAMILY_MEMBERS.map(m => m.name);
-                    const rows = days.map(day => {
-                        const dayRecs = getAllEntriesArray().filter(e => e.date === day && who.includes(e.member) && (!q.streams.length || q.streams.includes(e.stream)));
-                        const amt = vaRound2(dayRecs.reduce((s, e) => s + (Number(e.amount) || 0), 0));
-                        const status = amt > 0 ? 'logged' : (dayRecs.length ? 'zero' : 'missing');
-                        return { day, amt, status };
-                    });
-                    check = { weekday: q.weekday, who, rows, missing: rows.filter(r => r.status !== 'logged') };
+                // Totals are computed on this device from saved entries (works offline, including Hindi/Hinglish questions).
+                if (window.FamilyLogic && typeof FamilyLogic.answerQuestion === 'function') {
+                    return FamilyLogic.answerQuestion(getAllEntriesArray(), q, getTodayISO());
                 }
-                return { records, total, hours, byMember, byStream, check };
+                return { records: [], total: 0, hours: 0, byMember: {}, byStream: {}, check: null };
             }
 
             // ---------------- Rendering ----------------
