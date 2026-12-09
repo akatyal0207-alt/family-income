@@ -883,20 +883,19 @@ function weeklySummaryText_(state, todayIso) {
 }
 
 // =====================================================================
-// Daily Drive backup of the state JSON (keeps the last BACKUP_KEEP files)
+// Daily backup of the state JSON into a separate Google Sheet in Drive
 // =====================================================================
-// drive.file only — NOT the full https://www.googleapis.com/auth/drive scope.
-// DriveApp.createFolder / getFolderById declare that broad scope and throw even
-// when drive.file is authorized. These calls use Drive REST v3 through
-// UrlFetchApp and ScriptApp.getOAuthToken(), which is limited to files this
-// script created. DRIVE_BACKUP_FOLDER_ID is stored when the folder is created.
+// Uses only the spreadsheets scope (no Drive API, no Cloud project setup).
+// SpreadsheetApp.create makes a "Family Income Backups" spreadsheet in My Drive;
+// its id is stored in Script Property BACKUP_SPREADSHEET_ID. Each run adds one
+// tab named YYYY-MM-DDTHHmmss with the JSON split into 40,000-char cells
+// down column A (cell limit is 50,000). Keeps the newest BACKUP_KEEP tabs.
+// Restore: join column A of a tab top to bottom and JSON.parse it.
 
 var BACKUP_HANDLER = 'backupStateDaily';
 var BACKUP_KEEP = 60;
-var BACKUP_FOLDER_NAME = 'Family Income Backups';
-var DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
-var DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
-var DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+var BACKUP_BOOK_NAME = 'Family Income Backups';
+var BACKUP_CHUNK = 40000;
 
 function installBackupTrigger_() {
   var existing = ScriptApp.getProjectTriggers();
@@ -909,152 +908,58 @@ function installBackupTrigger_() {
 /** Editor helper: install only the daily backup trigger (also done by installReminderTriggers). */
 function installBackupTrigger() {
   installBackupTrigger_();
-  var msg = 'Daily backup installed: backupStateDaily around 03:00 ' + REMINDER_TZ + '. Keeps the last ' + BACKUP_KEEP + ' JSON files. Folder id is stored in Script Property DRIVE_BACKUP_FOLDER_ID.';
+  var msg = 'Daily backup installed: backupStateDaily around 03:00 ' + REMINDER_TZ + '. Keeps the last ' + BACKUP_KEEP + ' tabs in the "' + BACKUP_BOOK_NAME + '" spreadsheet.';
   Logger.log(msg);
   return msg;
 }
 
-function backupFileName_(stamp) {
-  return 'family-income-' + stamp + '.json';
-}
-
-/** Names are family-income-YYYY-MM-DDTHHmmss.json. Returns the oldest names to trash. Pure. */
+/** Tab names are YYYY-MM-DDTHHmmss. Returns the oldest names to delete. Pure. */
 function backupNamesToTrash_(names, keep) {
-  var mine = (names || []).filter(function (n) { return /^family-income-\d{4}-\d{2}-\d{2}T\d{6}\.json$/.test(String(n)); });
+  var mine = (names || []).filter(function (n) { return /^\d{4}-\d{2}-\d{2}T\d{6}$/.test(String(n)); });
   mine.sort();
   var limit = keep > 0 ? keep : BACKUP_KEEP;
   if (mine.length <= limit) return [];
   return mine.slice(0, mine.length - limit);
 }
 
-function driveFetch_(url, options) {
-  var opts = options || {};
-  var req = {
-    method: opts.method || 'get',
-    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-    muteHttpExceptions: true
-  };
-  if (opts.contentType) req.contentType = opts.contentType;
-  if (opts.payload != null) req.payload = opts.payload;
-  var res = UrlFetchApp.fetch(url, req);
-  var code = res.getResponseCode();
-  var text = res.getContentText() || '';
-  var body = null;
-  if (text) { try { body = JSON.parse(text); } catch (e1) { body = null; } }
-  return { code: code, body: body, text: text };
-}
-
-function driveError_(res, what) {
-  var msg = (res.body && res.body.error && res.body.error.message) || res.text || '';
-  return new Error('Drive ' + what + ' failed: HTTP ' + res.code + ' ' + String(msg).slice(0, 180));
-}
-
-/** True when this script can still see the folder it created. 404 means recreate. Other errors throw. */
-function driveFolderOk_(id) {
-  var res = driveFetch_(DRIVE_FILES_URL + '/' + encodeURIComponent(id) + '?fields=id,mimeType,trashed', { method: 'get' });
-  if (res.code === 404) return false;
-  if (res.code < 200 || res.code >= 300) throw driveError_(res, 'folder lookup');
-  return !!(res.body && res.body.id === id && res.body.trashed !== true && res.body.mimeType === DRIVE_FOLDER_MIME);
-}
-
-function driveCreateFolder_() {
-  var res = driveFetch_(DRIVE_FILES_URL, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify({ name: BACKUP_FOLDER_NAME, mimeType: DRIVE_FOLDER_MIME })
-  });
-  if (res.code < 200 || res.code >= 300 || !res.body || !res.body.id) throw driveError_(res, 'create folder');
-  return String(res.body.id);
-}
-
-/** Multipart upload. parents is a folder this script created, which drive.file allows. */
-function driveCreateFile_(folderId, name, text) {
-  var boundary = 'fi' + String(Utilities.getUuid() || 'backup').replace(/[^A-Za-z0-9]/g, '');
-  var meta = JSON.stringify({ name: name, parents: [folderId], mimeType: 'text/plain' });
-  var body = '--' + boundary + '\r\n'
-    + 'Content-Type: application/json; charset=UTF-8\r\n\r\n'
-    + meta + '\r\n'
-    + '--' + boundary + '\r\n'
-    + 'Content-Type: text/plain; charset=UTF-8\r\n\r\n'
-    + text + '\r\n'
-    + '--' + boundary + '--';
-  var res = driveFetch_(DRIVE_UPLOAD_URL, {
-    method: 'post',
-    contentType: 'multipart/related; boundary=' + boundary,
-    payload: body
-  });
-  if (res.code < 200 || res.code >= 300 || !res.body || !res.body.id) throw driveError_(res, 'upload');
-  return String(res.body.id);
-}
-
-/** Lists files in the script's folder. drive.file only returns files this script created. */
-function driveListCreated_(folderId) {
-  var files = [];
-  var pageToken = '';
-  var parent = String(folderId).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-  do {
-    var q = "'" + parent + "' in parents and trashed = false";
-    var url = DRIVE_FILES_URL
-      + '?pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,name)')
-      + '&q=' + encodeURIComponent(q);
-    if (pageToken) url += '&pageToken=' + encodeURIComponent(pageToken);
-    var res = driveFetch_(url, { method: 'get' });
-    if (res.code < 200 || res.code >= 300) throw driveError_(res, 'list');
-    var batch = (res.body && res.body.files) || [];
-    for (var i = 0; i < batch.length; i++) files.push(batch[i]);
-    pageToken = (res.body && res.body.nextPageToken) || '';
-  } while (pageToken);
-  return files;
-}
-
-function driveTrash_(fileId) {
-  var res = driveFetch_(DRIVE_FILES_URL + '/' + encodeURIComponent(fileId) + '?fields=id', {
-    method: 'patch',
-    contentType: 'application/json',
-    payload: JSON.stringify({ trashed: true })
-  });
-  if (res.code < 200 || res.code >= 300) throw driveError_(res, 'trash');
-}
-
-function backupFolderId_() {
+function backupBook_() {
   var props = PropertiesService.getScriptProperties();
-  var id = String(props.getProperty('DRIVE_BACKUP_FOLDER_ID') || '').trim();
-  if (id && driveFolderOk_(id)) return id;
-  var created = driveCreateFolder_();
-  props.setProperty('DRIVE_BACKUP_FOLDER_ID', created);
-  return created;
+  var id = String(props.getProperty('BACKUP_SPREADSHEET_ID') || '').trim();
+  if (id) {
+    try { return SpreadsheetApp.openById(id); } catch (e) { /* deleted or inaccessible: recreate */ }
+  }
+  var book = SpreadsheetApp.create(BACKUP_BOOK_NAME);
+  props.setProperty('BACKUP_SPREADSHEET_ID', book.getId());
+  return book;
 }
 
-function backupTrimFolder_(folderId) {
-  var files = driveListCreated_(folderId);
-  var names = [];
-  var byName = {};
-  files.forEach(function (f) {
-    var name = String((f && f.name) || '');
-    names.push(name);
-    if (!byName[name]) byName[name] = [];
-    if (f && f.id) byName[name].push(String(f.id));
-  });
-  backupNamesToTrash_(names, BACKUP_KEEP).forEach(function (name) {
-    (byName[name] || []).forEach(function (id) { driveTrash_(id); });
-  });
-}
-
-/** Time trigger: write the current state JSON into Drive. Does not change the sheet. */
+/** Time trigger: write the current state JSON into the backup spreadsheet. Does not change the main sheet. */
 function backupStateDaily() {
   var cur = readState_();
   var stamp = Utilities.formatDate(new Date(), REMINDER_TZ, "yyyy-MM-dd'T'HHmmss");
-  var name = backupFileName_(stamp);
   var payload = JSON.stringify({
     rev: cur.rev,
     updatedAt: cur.updatedAt,
     exportedAt: stamp,
     state: cur.state || { entries: {} }
   });
-  var folderId = backupFolderId_();
-  driveCreateFile_(folderId, name, payload);
-  backupTrimFolder_(folderId);
-  var out = { ok: true, name: name, folderId: folderId };
+  var rows = [];
+  for (var i = 0; i < payload.length; i += BACKUP_CHUNK) rows.push([payload.slice(i, i + BACKUP_CHUNK)]);
+  if (!rows.length) rows.push(['{}']);
+  var book = backupBook_();
+  var sheet = book.getSheetByName(stamp) || book.insertSheet(stamp, 0);
+  sheet.clear();
+  sheet.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
+  // Drop the default empty "Sheet1" once a real backup tab exists.
+  var blank = book.getSheetByName('Sheet1');
+  if (blank && book.getSheets().length > 1) book.deleteSheet(blank);
+  var names = book.getSheets().map(function (s) { return s.getName(); });
+  backupNamesToTrash_(names, BACKUP_KEEP).forEach(function (n) {
+    var s = book.getSheetByName(n);
+    if (s && book.getSheets().length > 1) book.deleteSheet(s);
+  });
+  SpreadsheetApp.flush();
+  var out = { ok: true, tab: stamp, chars: payload.length, cells: rows.length, kept: Math.min(names.length, BACKUP_KEEP), url: book.getUrl() };
   Logger.log(JSON.stringify(out));
   return out;
 }
@@ -1172,13 +1077,11 @@ function webPushSendOne_(endpoint, vapid) {
   if (!headers) return { ok: false, status: 0, detail: 'bad_endpoint' };
   var res = UrlFetchApp.fetch(endpoint, {
     method: 'post',
-    payload: '',
-    contentType: 'application/octet-stream',
+    // No payload and no Content-Length: UrlFetchApp rejects a manual Content-Length header.
     headers: {
       Authorization: headers.Authorization,
       TTL: headers.TTL,
-      Urgency: headers.Urgency,
-      'Content-Length': '0'
+      Urgency: headers.Urgency
     },
     muteHttpExceptions: true
   });
@@ -1197,7 +1100,7 @@ function webPushBroadcast_() {
     if (!endpoint) return;
     var result;
     try { result = webPushSendOne_(endpoint, vapid); }
-    catch (err) { result = { ok: false, status: -1 }; }
+    catch (err) { result = { ok: false, status: -1, error: String((err && err.message) || err).slice(0, 120) }; }
     if (result.status === 404 || result.status === 410) return;
     keep.push(row);
     if (result.ok) ok++;
