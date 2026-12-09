@@ -1,5 +1,5 @@
-const CACHE = "family-income-v-20261209c";
-const PRECACHE = /*PRECACHE_START*/["./","apple-touch-icon.png","favicon-16.png","favicon-32.png","favicon.ico","icon-192.png","icon-512.png","maskable-192.png","maskable-512.png","index.html","lib/family-logic.js","logo.svg","manifest.webmanifest"]/*PRECACHE_END*/;
+const CACHE = "family-income-v-20261209e";
+const PRECACHE = /*PRECACHE_START*/["./","apple-touch-icon.png","badge-96.png","favicon-16.png","favicon-32.png","favicon.ico","icon-192.png","icon-512.png","maskable-192.png","maskable-512.png","index.html","lib/family-logic.js","logo.svg","manifest.webmanifest"]/*PRECACHE_END*/;
 
 const EXTRA_URLS = [
   "https://cdn.tailwindcss.com",
@@ -55,10 +55,12 @@ self.addEventListener("push", (event) => {
       } catch { /* keep the generic body */ }
     }
   }
+  const icon = new URL("icon-192.png", self.registration.scope).href;
+  const badge = new URL("badge-96.png", self.registration.scope).href;
   event.waitUntil(self.registration.showNotification(title, {
     body,
-    icon: "icon-192.png",
-    badge: "icon-192.png",
+    icon,
+    badge,
     data: { url: "./" },
   }));
 });
