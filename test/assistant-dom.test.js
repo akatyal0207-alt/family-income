@@ -70,7 +70,7 @@ describe('in-app questions', () => {
   });
 
   it('migrates saved BC Liquor defaults once and leaves entry rates alone', () => {
-    const entry = { member: 'Neha', stream: 'BC Liquor • Daily Shift Hours', rate: 26, amount: 182, hours: 7 };
+    const entry = { member: 'Neha', stream: 'BC Liquor • Daily Shift Hours', rate: 24.5, amount: 171.5, hours: 7 };
     const merged = window.FamilySync.merge({
       entries: { k: entry },
       rates: { Aditya: 26, Neha: 30, Shanaya: 26 },
@@ -84,8 +84,8 @@ describe('in-app questions', () => {
     assert.equal(merged.state.rates.Aditya, 28);
     assert.equal(merged.state.rates.Shanaya, 25);
     assert.equal(merged.state.bclRateMigrationV, 1);
-    assert.equal(merged.state.entries.k.rate, 26);
-    assert.equal(merged.state.entries.k.amount, 182);
+    assert.equal(merged.state.entries.k.rate, 24.5);
+    assert.equal(merged.state.entries.k.amount, 171.5);
 
     const kept = window.FamilySync.merge({
       entries: {},
@@ -117,5 +117,85 @@ describe('in-app questions', () => {
     });
     assert.equal(oldPhone.state.rates.Neha, 24.5);
     assert.equal(oldPhone.state.rates.Aditya, 25);
+  });
+
+  it('startup import fills a missing shift and does not touch one already saved', () => {
+    const BCL = 'BC Liquor • Daily Shift Hours';
+    const nehaKey = '2026-11-16__Neha__' + BCL;
+    const adityaKey = '2026-11-16__Aditya__' + BCL;
+    const savedAt = '2026-12-01T08:00:00.000Z';
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
+      .replace('<script src="https://cdn.tailwindcss.com"></script>', '<script>window.tailwind = {};</script>')
+      .replace(/<link href="https:\/\/fonts[^"]+" rel="stylesheet">/, '');
+    const logic = fs.readFileSync(path.join(__dirname, '..', 'lib', 'family-logic.js'), 'utf8');
+    const dom = new JSDOM(html, {
+      url: 'https://akatyal0207-alt.github.io/family-income/',
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+      beforeParse(win) {
+        win.eval(logic);
+        win.localStorage.setItem('family_income_tracker_v5', JSON.stringify({
+          rates: { Aditya: 25, Neha: 24.5 },
+          bclRateMigrationV: 1,
+          entries: {
+            [nehaKey]: {
+              key: nehaKey, date: '2026-11-16', member: 'Neha', stream: BCL,
+              amount: 200, hours: 8, rate: 24.5, isHourly: true, logged: true,
+              note: 'edited later', updatedAt: savedAt
+            },
+            [adityaKey]: {
+              key: adityaKey, date: '2026-11-16', member: 'Aditya', stream: BCL,
+              amount: 175, hours: 7, rate: 25, isHourly: true, logged: true,
+              note: '7 hrs @ $25.00/hr', updatedAt: savedAt
+            }
+          },
+          completedDates: {}
+        }));
+      }
+    });
+    const stored = JSON.parse(dom.window.localStorage.getItem('family_income_tracker_v5'));
+    assert.equal(stored.entries[nehaKey].amount, 200);
+    assert.equal(stored.entries[nehaKey].hours, 8);
+    assert.equal(stored.entries[nehaKey].note, 'edited later');
+    assert.equal(stored.entries[nehaKey].updatedAt, savedAt);
+    assert.equal(stored.entries[adityaKey].amount, 175);
+    assert.equal(stored.entries[adityaKey].rate, 25);
+    assert.equal(stored.entries[adityaKey].updatedAt, savedAt);
+    const filledKey = '2026-11-01__Neha__' + BCL;
+    assert.equal(stored.entries[filledKey].amount, 171.5);
+    assert.equal(stored.entries[filledKey].rate, 24.5);
+    assert.equal(stored.entries[filledKey].note, '7 hrs @ $24.50/hr');
+    assert.equal(stored.entries[filledKey].key, filledKey);
+  });
+
+  it('a newer imported copy does not replace a saved shift during sync', () => {
+    const BCL = 'BC Liquor • Daily Shift Hours';
+    const key = '2026-11-01__Neha__' + BCL;
+    const saved = {
+      key, date: '2026-11-01', member: 'Neha', stream: BCL,
+      amount: 196, hours: 8, rate: 24.5, isHourly: true, logged: true,
+      note: 'edited on the phone', updatedAt: '2026-12-10T15:00:00.000Z'
+    };
+    const imported = {
+      key, date: '2026-11-01', member: 'Neha', stream: BCL,
+      amount: 171.5, hours: 7, rate: 24.5, isHourly: true, logged: true,
+      note: '7 hrs @ $24.50/hr', updatedAt: '2026-12-16T20:00:00.000Z'
+    };
+    const merged = window.FamilySync.merge({
+      entries: { [key]: imported },
+      rates: { Aditya: 25, Neha: 24.5 },
+      bclRateMigrationV: 1,
+      completedDates: {}
+    }, null, {
+      entries: { [key]: saved },
+      rates: { Aditya: 25, Neha: 24.5 },
+      bclRateMigrationV: 1,
+      completedDates: {}
+    });
+    assert.equal(merged.state.entries[key].amount, 196);
+    assert.equal(merged.state.entries[key].hours, 8);
+    assert.equal(merged.state.entries[key].note, 'edited on the phone');
+    assert.equal(merged.state.entries[key].updatedAt, '2026-12-10T15:00:00.000Z');
+    assert.equal(merged.state.entries[key].key, key);
   });
 });
