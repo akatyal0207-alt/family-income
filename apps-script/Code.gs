@@ -95,7 +95,7 @@ function handle_(body) {
       // Older apps omit keys they don't know about. Keep those so a phone that
       // hasn't updated yet cannot wipe vehicles or goals on the next sync.
       var previous = readState_().state;
-      preserveOmittedKeys_(state, previous, ['vehicles', 'vehiclesUpdatedAt', 'goals', 'goalsUpdatedAt']);
+      preserveOmittedKeys_(state, previous, ['vehicles', 'vehiclesUpdatedAt', 'goals', 'goalsUpdatedAt', 'bclRateMigrationV']);
       var text = JSON.stringify(state);
       var rev = meta.rev + 1;
       var now = new Date().toISOString();
@@ -278,7 +278,12 @@ var GEMINI_MODEL_FALLBACK = 'gemini-3.8-flash';
 var GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/';
 var VOICE_MAX_AUDIO_B64 = 9000000;   // ~6.7 MB of audio; 30 s of voice is ~0.3 MB
 var VOICE_MAX_TEXT = 2000;
-var VOICE_DEFAULT_RATE = 26;
+var VOICE_DEFAULT_RATES = { Aditya: 25, Neha: 24.5 };
+var VOICE_DEFAULT_RATE_OTHER = 25;
+
+function voiceDefaultRatesLabel_() {
+  return 'Aditya $' + VOICE_DEFAULT_RATES.Aditya.toFixed(2) + '/hr, Neha $' + VOICE_DEFAULT_RATES.Neha.toFixed(2) + '/hr, anyone else $' + VOICE_DEFAULT_RATE_OTHER.toFixed(2) + '/hr';
+}
 var VOICE_ALLOWED_MIME = ['audio/webm', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mpeg', 'audio/mp3', 'audio/flac'];
 
 var BCL_SHIFT = 'BC Liquor \u2022 Daily Shift Hours';
@@ -333,7 +338,7 @@ function voiceBuildSystemPrompt_(today, defaultDate) {
   lines.push('If two or more people share the same entry ("Aditya aur Neha dono ke 7 hours BC Liquor"), output one entry per person.');
   lines.push('');
   lines.push('Streams:');
-  lines.push('- "' + BCL_SHIFT + '" is HOURLY. Set "hours" to the hours worked (0 is valid and means a shift of zero hours; 0 to 24 only) and set "amount" to null: the app multiplies hours by the member\'s hourly rate (default $' + VOICE_DEFAULT_RATE + '/hr). "BC Liquor", "BCL", "liquor store", "bc likar" with hours or a shift = this stream. "saade saat" = 7.5, "dedh" = 1.5, "dhai" = 2.5, "paune" = minus 0.25.');
+  lines.push('- "' + BCL_SHIFT + '" is HOURLY. Set "hours" to the hours worked (0 is valid and means a shift of zero hours; 0 to 24 only) and set "amount" to null: the app multiplies hours by that member\'s own hourly rate (' + voiceDefaultRatesLabel_() + '). "BC Liquor", "BCL", "liquor store", "bc likar" with hours or a shift = this stream. "saade saat" = 7.5, "dedh" = 1.5, "dhai" = 2.5, "paune" = minus 0.25.');
   lines.push('- "' + BCL_BIWEEKLY + '" is a dollar paycheque: use it only when the user says pay, paycheque/paycheck, bi-weekly or salary for BC Liquor, with a dollar "amount" and "hours" null. If the user gives BC Liquor a dollar amount without saying pay/paycheque/bi-weekly and without hours, do not guess: skip it and say so in "notes".');
   lines.push('- All other streams are plain dollar amounts: set "amount" and set "hours" to null. Never invent hours for them.');
   lines.push('- "Lift", "Lyf" = Lyft. "Ubar", "Oober", "Uber Eats" = Uber. "Insta cart" = Instacart. "Invision", "En vision" = Envision. "LED", "lights" = LED Lights Sales. For Neha, "salary"/"tankhwah" = Monthly Salary.');

@@ -27,7 +27,7 @@ function gas() {
 function ctx(extra) {
   const entries = {};
   entries['2026-12-08__Neha__' + BCL] = {
-    date: '2026-12-08', member: 'Neha', stream: BCL, amount: 182, hours: 7, rate: 26, isHourly: true
+    date: '2026-12-08', member: 'Neha', stream: BCL, amount: 171.5, hours: 7, rate: 24.5, isHourly: true
   };
   entries['2026-12-09__Aditya__Uber'] = {
     date: '2026-12-09', member: 'Aditya', stream: 'Uber', amount: 174.04
@@ -38,7 +38,7 @@ function ctx(extra) {
   return Object.assign({
     todayISO: '2026-12-09',
     selectedISO: '2026-12-09',
-    rates: { Aditya: 26, Neha: 26 },
+    rates: { Aditya: 25, Neha: 24.5 },
     entries
   }, extra);
 }
@@ -52,7 +52,7 @@ describe('parseMutation', () => {
     assert.equal(r.items[0].member, 'Neha');
     assert.equal(r.items[0].stream, BCL);
     assert.equal(r.items[0].date, '2026-12-08');
-    assert.equal(r.items[0].previous.amount, 182);
+    assert.equal(r.items[0].previous.amount, 171.5);
     assert.equal(r.errors.length, 0);
   });
 
@@ -73,7 +73,8 @@ describe('parseMutation', () => {
     const hours = logic.parseMutation('change Neha BC Liquor yesterday to 5 hours', ctx());
     assert.equal(hours.items.length, 1);
     assert.equal(hours.items[0].hours, 5);
-    assert.equal(hours.items[0].amount, 130);
+    assert.equal(hours.items[0].rate, 24.5);
+    assert.equal(hours.items[0].amount, 122.5);
     assert.equal(hours.items[0].isHourly, true);
     assert.equal(hours.items[0].date, '2026-12-08');
   });
@@ -146,6 +147,10 @@ describe('voiceSanitize_ ops', () => {
     assert.match(prompt, /change Aditya Uber to 80/);
     assert.match(prompt, /delete Neha's BC Liquor yesterday/);
     assert.match(prompt, /how much did Aditya make this week/);
+    assert.match(prompt, /Aditya \$25\.00\/hr/);
+    assert.match(prompt, /Neha \$24\.50\/hr/);
+    assert.doesNotMatch(prompt, /Neha \$26/);
+    assert.doesNotMatch(prompt, /Neha \$25/);
     const schema = box.voiceResponseSchema_();
     assert.ok(schema.properties.ops);
     assert.ok(schema.properties.intent);
