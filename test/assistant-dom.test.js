@@ -83,7 +83,7 @@ describe('in-app questions', () => {
     assert.equal(merged.state.rates.Neha, 24.5);
     assert.equal(merged.state.rates.Aditya, 28);
     assert.equal(merged.state.rates.Shanaya, 25);
-    assert.equal(merged.state.bclRateMigrationV, 1);
+    assert.equal(merged.state.bclRateMigrationV, 2);
     assert.equal(merged.state.entries.k.rate, 24.5);
     assert.equal(merged.state.entries.k.amount, 171.5);
 
@@ -117,6 +117,22 @@ describe('in-app questions', () => {
     });
     assert.equal(oldPhone.state.rates.Neha, 24.5);
     assert.equal(oldPhone.state.rates.Aditya, 25);
+
+    const savedTwentyFive = window.FamilySync.merge({
+      entries: {},
+      rates: { Aditya: 25, Neha: 25 },
+      bclRateMigrationV: 1,
+      ratesUpdatedAt: 20,
+      completedDates: {}
+    }, null, {
+      entries: {},
+      rates: { Aditya: 25, Neha: 24.5 },
+      bclRateMigrationV: 2,
+      ratesUpdatedAt: 5,
+      completedDates: {}
+    });
+    assert.equal(savedTwentyFive.state.rates.Neha, 24.5);
+    assert.equal(savedTwentyFive.state.bclRateMigrationV, 2);
   });
 
   it('startup import fills a missing shift and does not touch one already saved', () => {
