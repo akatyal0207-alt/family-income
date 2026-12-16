@@ -19,7 +19,7 @@ describe('BC Liquor default rates', () => {
 
   it('sets Neha to 24.5 from any saved default, and Aditya only when the saved default is exactly 26', () => {
     const once = logic.migrateBclDefaultRates({ Aditya: 26, Neha: 28, Shanaya: 26, Namit: 22 }, 0);
-    assert.equal(once.version, 1);
+    assert.equal(once.version, 2);
     assert.equal(once.changed, true);
     assert.equal(once.rates.Neha, 24.5);
     assert.equal(once.rates.Aditya, 25);
@@ -30,10 +30,24 @@ describe('BC Liquor default rates', () => {
     assert.equal(customAditya.rates.Aditya, 27.5);
     assert.equal(customAditya.rates.Neha, 24.5);
 
-    const again = logic.migrateBclDefaultRates({ Aditya: 26, Neha: 30 }, 1);
-    assert.equal(again.changed, false);
-    assert.equal(again.rates.Aditya, 26);
-    assert.equal(again.rates.Neha, 30);
+    const saved25 = logic.migrateBclDefaultRates({ Aditya: 25, Neha: 25 }, 1);
+    assert.equal(saved25.version, 2);
+    assert.equal(saved25.changed, true);
+    assert.equal(saved25.rates.Neha, 24.5);
+    assert.equal(saved25.rates.Aditya, 25);
+
+    const saved26 = logic.migrateBclDefaultRates({ Aditya: 27, Neha: 26 }, 1);
+    assert.equal(saved26.rates.Neha, 24.5);
+    assert.equal(saved26.rates.Aditya, 27);
+
+    const customNeha = logic.migrateBclDefaultRates({ Aditya: 26, Neha: 30 }, 1);
+    assert.equal(customNeha.version, 2);
+    assert.equal(customNeha.rates.Aditya, 26);
+    assert.equal(customNeha.rates.Neha, 30);
+
+    const done = logic.migrateBclDefaultRates({ Aditya: 25, Neha: 30 }, 2);
+    assert.equal(done.changed, false);
+    assert.equal(done.rates.Neha, 30);
   });
 
   it('uses the rate saved on an entry, and Neha\'s 24.50 default only when the entry has none', () => {

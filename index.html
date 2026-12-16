@@ -1172,7 +1172,7 @@
                 hasUnsavedEdits: false,
                 pendingActionAfterUnsaved: null,
                 rates: { Aditya: 25, Neha: 24.5 },
-                bclRateMigrationV: 1,
+                bclRateMigrationV: 2,
                 entries: {},
                 completedDates: {},
                 showOffSchedule: false,
@@ -1415,7 +1415,7 @@
                         completedDates: appState.completedDates,
                         vehicles: appState.vehicles || {},
                         goals: appState.goals || { monthly: 0, byMember: {} },
-                        bclRateMigrationV: appState.bclRateMigrationV || 1,
+                        bclRateMigrationV: appState.bclRateMigrationV || 2,
                         lastSavedAt: new Date().toISOString()
                     });
                     localStorage.setItem(STORAGE_KEY, payload);
@@ -4709,16 +4709,16 @@
                         if (n === 'Neha') return;
                         if (Number(rr && rr[n]) === 26 && lr && Number(lr[n]) > 0 && Number(lr[n]) !== 26) rates[n] = lr[n];
                     });
-                    bclRateMigrationV = 1;
                 } else if (remoteRateV >= 1 && localRateV < 1) {
                     if (rr && Number(rr.Neha) > 0) rates.Neha = rr.Neha;
                     Object.keys(rates).forEach(n => {
                         if (n === 'Neha') return;
                         if (Number(lr && lr[n]) === 26 && rr && Number(rr[n]) > 0 && Number(rr[n]) !== 26) rates[n] = rr[n];
                     });
-                    bclRateMigrationV = 1;
-                } else if (bclRateMigrationV < 1) {
-                    const migrated = window.FamilyLogic.migrateBclDefaultRates(rates, 0);
+                }
+                if (Math.min(localRateV, remoteRateV) < 2) {
+                    const fromVersion = Math.max(localRateV, remoteRateV) >= 1 ? 1 : 0;
+                    const migrated = window.FamilyLogic.migrateBclDefaultRates(rates, fromVersion);
                     rates = migrated.rates;
                     bclRateMigrationV = migrated.version;
                 }
@@ -4773,7 +4773,7 @@
                     version: 1,
                     rates: Object.assign({}, appState.rates),
                     ratesUpdatedAt: meta.ratesUpdatedAt || 0,
-                    bclRateMigrationV: appState.bclRateMigrationV || 1,
+                    bclRateMigrationV: appState.bclRateMigrationV || 2,
                     entries: appState.entries,
                     completedDates: appState.completedDates,
                     vehicles: appState.vehicles || {},
@@ -4802,7 +4802,7 @@
                 });
                 // Same payload/keys as saveToStorage(), written without touching the unsaved-edits flag
                 try {
-                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, vehicles: appState.vehicles || {}, goals: appState.goals || {}, bclRateMigrationV: appState.bclRateMigrationV || 1, lastSavedAt: new Date().toISOString() });
+                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, vehicles: appState.vehicles || {}, goals: appState.goals || {}, bclRateMigrationV: appState.bclRateMigrationV || 2, lastSavedAt: new Date().toISOString() });
                     localStorage.setItem(STORAGE_KEY, payload);
                     localStorage.setItem(BACKUP_STORAGE_KEY, payload);
                 } catch (err) {
