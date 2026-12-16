@@ -495,7 +495,7 @@
                             </span>
                         </div>
                         <span id="readout-Aditya-BCL-Shift" class="text-xs font-extrabold text-amber-950 bg-white px-2.5 py-1 rounded-lg border border-amber-200">
-                            0 hrs × $26.00 = $0.00
+                            0 hrs × $25.00 = $0.00
                         </span>
                     </div>
 
@@ -509,7 +509,7 @@
                             <label for="input-Aditya-bcl-rate" class="block text-[11px] font-bold text-amber-950 mb-1">Rate ($/hr)</label>
                             <div class="relative">
                                 <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-extrabold text-xs">$</span>
-                                <input type="number" id="input-Aditya-bcl-rate" data-role="bcl-calc" data-member="Aditya" step="0.25" min="0.01" value="26"
+                                <input type="number" id="input-Aditya-bcl-rate" data-role="bcl-calc" data-member="Aditya" step="0.25" min="0.01" value="25"
                                     class="w-full pl-6 pr-2 py-2 rounded-xl border border-amber-300 bg-white text-sm font-extrabold text-slate-900">
                             </div>
                         </div>
@@ -576,7 +576,7 @@
                             </span>
                         </div>
                         <span id="readout-Neha-BCL-Shift" class="text-xs font-extrabold text-amber-950 bg-white px-2.5 py-1 rounded-lg border border-amber-200">
-                            0 hrs × $26.00 = $0.00
+                            0 hrs × $24.50 = $0.00
                         </span>
                     </div>
 
@@ -590,7 +590,7 @@
                             <label for="input-Neha-bcl-rate" class="block text-[11px] font-bold text-amber-950 mb-1">Rate ($/hr)</label>
                             <div class="relative">
                                 <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-extrabold text-xs">$</span>
-                                <input type="number" id="input-Neha-bcl-rate" data-role="bcl-calc" data-member="Neha" step="0.25" min="0.01" value="26"
+                                <input type="number" id="input-Neha-bcl-rate" data-role="bcl-calc" data-member="Neha" step="0.25" min="0.01" value="24.50"
                                     class="w-full pl-6 pr-2 py-2 rounded-xl border border-amber-300 bg-white text-sm font-extrabold text-slate-900">
                             </div>
                         </div>
@@ -1171,7 +1171,8 @@
                 expandedMembers: {},
                 hasUnsavedEdits: false,
                 pendingActionAfterUnsaved: null,
-                rates: { Aditya: 26, Neha: 26 },
+                rates: { Aditya: 25, Neha: 24.5 },
+                bclRateMigrationV: 1,
                 entries: {},
                 completedDates: {},
                 showOffSchedule: false,
@@ -1284,6 +1285,10 @@
                     .replace(/'/g, '&#39;');
             }
 
+            function bclDefaultRate(member) {
+                return window.FamilyLogic.bclDefaultRate(member);
+            }
+
             function makeCanonicalKey(date, member, stream) {
                 return `${date}__${member}__${stream}`;
             }
@@ -1314,7 +1319,7 @@
                     logged: true,
                     isHourly: hourly,
                     hours: storeHours,
-                    rate: hourly ? Math.max(0.01, parseFloat(rate) || 26) : undefined,
+                    rate: hourly ? Math.max(0.01, parseFloat(rate) || bclDefaultRate(member)) : undefined,
                     note: resolvedNote,
                     updatedAt: new Date().toISOString()
                 };
@@ -1376,13 +1381,11 @@
                     if (!raw) return;
                     const parsed = JSON.parse(raw);
                     if (parsed.rates && typeof parsed.rates === 'object') {
-                        if (typeof parsed.rates.Aditya === 'number' && parsed.rates.Aditya > 0) {
-                            appState.rates.Aditya = parsed.rates.Aditya;
-                        }
-                        if (typeof parsed.rates.Neha === 'number' && parsed.rates.Neha > 0) {
-                            appState.rates.Neha = parsed.rates.Neha;
-                        }
+                        appState.rates = Object.assign({}, parsed.rates);
                     }
+                    const migratedRates = window.FamilyLogic.migrateBclDefaultRates(appState.rates, parsed.bclRateMigrationV);
+                    appState.rates = migratedRates.rates;
+                    appState.bclRateMigrationV = migratedRates.version;
                     if (parsed.entries && typeof parsed.entries === 'object') {
                         appState.entries = parsed.entries;
                     }
@@ -1398,6 +1401,7 @@
                             byMember: (parsed.goals.byMember && typeof parsed.goals.byMember === 'object') ? parsed.goals.byMember : {}
                         };
                     }
+                    if (migratedRates.changed) saveToStorage(true);
                 } catch (err) {
                     console.warn('Could not load state from localStorage:', err);
                 }
@@ -1411,6 +1415,7 @@
                         completedDates: appState.completedDates,
                         vehicles: appState.vehicles || {},
                         goals: appState.goals || { monthly: 0, byMember: {} },
+                        bclRateMigrationV: appState.bclRateMigrationV || 1,
                         lastSavedAt: new Date().toISOString()
                     });
                     localStorage.setItem(STORAGE_KEY, payload);
@@ -1733,8 +1738,8 @@
             function updateEntryNet(dateISO, income) {
                 const el = document.getElementById('entryNetAfterFuel');
                 if (!el || !window.FamilyLogic) return;
-                const fuel = FamilyLogic.fuelInRange(appState.vehicles, dateISO, dateISO);
-                const net = FamilyLogic.netAfterFuel(income, fuel.fuel);
+                const fuel = window.FamilyLogic.fuelInRange(appState.vehicles, dateISO, dateISO);
+                const net = window.FamilyLogic.netAfterFuel(income, fuel.fuel);
                 el.textContent = fuel.fuel > 0
                     ? `Net after fuel ${formatMoney(net)} · Tesla ${fuel.teslaKwh || 0} kWh ${formatMoney(fuel.teslaCost)} · Camry ${fuel.camryLiters || 0} L ${formatMoney(fuel.camryCost)}`
                     : `Net after fuel ${formatMoney(net)} (no vehicle costs this day)`;
@@ -1765,7 +1770,7 @@
                 if (!el || !window.FamilyLogic) return;
                 const amount = parseFloat(document.getElementById(inputId)?.value);
                 const hours = parseFloat(document.getElementById(`${inputId}-hours`)?.value);
-                const rate = FamilyLogic.perHour(amount, hours);
+                const rate = window.FamilyLogic.perHour(amount, hours);
                 el.textContent = rate == null ? '' : `${formatMoney(rate)}/hr`;
             }
 
@@ -1840,7 +1845,7 @@
                 const dateISO = appState.selectedDate || getTodayISO();
                 const hrs = Math.max(0, parseFloat(document.getElementById(`input-${member}-bcl-hours`)?.value) || 0);
                 const rateInput = parseFloat(document.getElementById(`input-${member}-bcl-rate`)?.value);
-                const rate = (!isNaN(rateInput) && rateInput > 0) ? rateInput : (appState.rates[member] || 26);
+                const rate = (!isNaN(rateInput) && rateInput > 0) ? rateInput : (appState.rates[member] || bclDefaultRate(member));
 
                 appState.rates[member] = rate;
 
@@ -2229,9 +2234,9 @@
                 document.getElementById('homeSelectedDayGrandTotal').textContent = formatMoney(periodGrandTotal);
                 const netEl = document.getElementById('homeNetAfterFuel');
                 if (netEl && window.FamilyLogic) {
-                    const fuel = FamilyLogic.fuelInRange(appState.vehicles, info.startISO, info.endISO);
+                    const fuel = window.FamilyLogic.fuelInRange(appState.vehicles, info.startISO, info.endISO);
                     netEl.textContent = fuel.fuel > 0
-                        ? `Net after fuel ${formatMoney(FamilyLogic.netAfterFuel(periodGrandTotal, fuel.fuel))} · fuel ${formatMoney(fuel.fuel)} (Tesla ${formatMoney(fuel.teslaCost)}, Camry ${formatMoney(fuel.camryCost)})`
+                        ? `Net after fuel ${formatMoney(window.FamilyLogic.netAfterFuel(periodGrandTotal, fuel.fuel))} · fuel ${formatMoney(fuel.fuel)} (Tesla ${formatMoney(fuel.teslaCost)}, Camry ${formatMoney(fuel.camryCost)})`
                         : '';
                 }
                 renderHomeAverages(info, periodGrandTotal);
@@ -2557,8 +2562,8 @@
             function renderHomeGoals(monthEntries) {
                 const goals = appState.goals || { monthly: 0, byMember: {} };
                 const total = monthEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-                const prog = (window.FamilyLogic && FamilyLogic.goalProgress)
-                    ? FamilyLogic.goalProgress(total, goals.monthly)
+                const prog = (window.FamilyLogic && window.FamilyLogic.goalProgress)
+                    ? window.FamilyLogic.goalProgress(total, goals.monthly)
                     : { earned: total, goal: 0, pct: 0, set: false, ratio: 0 };
                 const bar = document.getElementById('homeGoalBar');
                 const caption = document.getElementById('homeGoalCaption');
@@ -2595,8 +2600,8 @@
                     const memberGoal = Number(goals.byMember && goals.byMember[m.name]) || 0;
                     if (el && document.activeElement !== el) el.value = memberGoal > 0 ? String(memberGoal) : '';
                     const earned = monthEntries.filter(e => e.member === m.name).reduce((s, e) => s + (Number(e.amount) || 0), 0);
-                    const mp = (window.FamilyLogic && FamilyLogic.goalProgress)
-                        ? FamilyLogic.goalProgress(earned, memberGoal)
+                    const mp = (window.FamilyLogic && window.FamilyLogic.goalProgress)
+                        ? window.FamilyLogic.goalProgress(earned, memberGoal)
                         : { set: false, pct: 0 };
                     const mb = document.getElementById(`goal-bar-${m.order}`);
                     const cap = document.getElementById(`goal-cap-${m.order}`);
@@ -2623,24 +2628,24 @@
                 if (!el || !window.FamilyLogic) return;
                 const entries = getAllEntriesArray();
                 const today = getTodayISO();
-                const trend = FamilyLogic.monthlyTrend(entries, today, 12);
+                const trend = window.FamilyLogic.monthlyTrend(entries, today, 12);
                 const start = monthFilter + '-01';
                 const end = monthFilter + '-31';
-                const byJob = FamilyLogic.groupTotals(entries, 'stream', start, end);
-                const byPerson = FamilyLogic.groupTotals(entries, 'member', start, end);
+                const byJob = window.FamilyLogic.groupTotals(entries, 'stream', start, end);
+                const byPerson = window.FamilyLogic.groupTotals(entries, 'member', start, end);
                 el.innerHTML = `
                     <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
                         <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Monthly trend</h3>
-                        <div class="overflow-x-auto">${FamilyLogic.columnChartSvg(trend, { title: 'Monthly income trend' })}</div>
+                        <div class="overflow-x-auto">${window.FamilyLogic.columnChartSvg(trend, { title: 'Monthly income trend' })}</div>
                     </div>
                     <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
                         <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
                             <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">By job · ${escapeHTML(monthFilter)}</h3>
-                            <div class="overflow-x-auto">${FamilyLogic.barChartSvg(byJob, { title: 'Income by job', color: '#059669' })}</div>
+                            <div class="overflow-x-auto">${window.FamilyLogic.barChartSvg(byJob, { title: 'Income by job', color: '#059669' })}</div>
                         </div>
                         <div class="rounded-2xl border border-slate-200 bg-white p-3 space-y-2">
                             <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">By person · ${escapeHTML(monthFilter)}</h3>
-                            <div class="overflow-x-auto">${FamilyLogic.barChartSvg(byPerson, { title: 'Income by person', color: '#4f46e5' })}</div>
+                            <div class="overflow-x-auto">${window.FamilyLogic.barChartSvg(byPerson, { title: 'Income by person', color: '#4f46e5' })}</div>
                         </div>
                     </div>`;
             }
@@ -2828,8 +2833,8 @@
                 } else if (action === 'save-vehicles') {
                     handleSaveVehicles();
                 } else if (action === 'export-csv-all') {
-                    const csv = (window.FamilyLogic && typeof FamilyLogic.entriesToCsv === 'function')
-                        ? FamilyLogic.entriesToCsv(getAllEntriesArray())
+                    const csv = (window.FamilyLogic && typeof window.FamilyLogic.entriesToCsv === 'function')
+                        ? window.FamilyLogic.entriesToCsv(getAllEntriesArray())
                         : '';
                     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
                     const url = URL.createObjectURL(blob);
@@ -3357,7 +3362,7 @@
                                 }
                                 if (!(q.value > 0)) { result.errors.push(`${member} • ${stream}: amount must be more than 0.`); return; }
                                 if (isHourly && q.value > 24) { result.errors.push(`${member} • ${stream}: ${vaFmtNum(q.value)} hours in one day looks wrong — not added.`); return; }
-                                const useRate = isHourly ? (rate && rate > 0 ? rate : (appState.rates[member] || 26)) : undefined;
+                                const useRate = isHourly ? (rate && rate > 0 ? rate : (appState.rates[member] || bclDefaultRate(member))) : undefined;
                                 const item = {
                                     date: dateISO,
                                     dateLabel,
@@ -3474,8 +3479,8 @@
 
             function vaAnswerQuestion(q) {
                 // Totals are computed on this device from saved entries (works offline, including Hindi/Hinglish questions).
-                if (window.FamilyLogic && typeof FamilyLogic.answerQuestion === 'function') {
-                    return FamilyLogic.answerQuestion(getAllEntriesArray(), q, getTodayISO());
+                if (window.FamilyLogic && typeof window.FamilyLogic.answerQuestion === 'function') {
+                    return window.FamilyLogic.answerQuestion(getAllEntriesArray(), q, getTodayISO());
                 }
                 return { records: [], total: 0, hours: 0, byMember: {}, byStream: {}, check: null };
             }
@@ -3763,8 +3768,8 @@
                     return;
                 }
                 vaStopListening();
-                if (window.FamilyLogic && typeof FamilyLogic.parseMutation === 'function') {
-                    const mutation = FamilyLogic.parseMutation(text, {
+                if (window.FamilyLogic && typeof window.FamilyLogic.parseMutation === 'function') {
+                    const mutation = window.FamilyLogic.parseMutation(text, {
                         todayISO: getTodayISO(),
                         selectedISO: appState.selectedDate || getTodayISO(),
                         entries: appState.entries,
@@ -4168,7 +4173,7 @@
                     let amount = num(e.amount);
                     let rate;
                     if (isHourly) {
-                        rate = appState.rates[member] || 26;
+                        rate = appState.rates[member] || bclDefaultRate(member);
                         if (hours === null) {
                             if (amount !== null && amount > 0 && amount / rate <= 24) {
                                 hours = vaRound2(amount / rate);
@@ -4428,8 +4433,8 @@
                 const input = document.getElementById('vaInput');
                 const transcript = String((data && data.transcript) || fallbackText || '').trim();
                 if (input && transcript) input.value = transcript;
-                if (transcript && window.FamilyLogic && typeof FamilyLogic.parseMutation === 'function') {
-                    const mutation = FamilyLogic.parseMutation(transcript, vaMutationContext());
+                if (transcript && window.FamilyLogic && typeof window.FamilyLogic.parseMutation === 'function') {
+                    const mutation = window.FamilyLogic.parseMutation(transcript, vaMutationContext());
                     if (mutation) {
                         vaSetMicStatus('Got it — check the changes below, then tap Confirm. Nothing is saved yet.', 'info');
                         vaState.pending = mutation;
@@ -4684,13 +4689,38 @@
                 else if (rtsR > ltsR) { rates = rr; ratesUpdatedAt = rtsR; }
                 else if (ltsR > rtsR) { rates = lr; ratesUpdatedAt = ltsR; }
                 else {
-                    // Tie with no timestamps (first contact): a customised rate beats the app default ($26)
+                    // Tie with no timestamps: a customised rate beats that person's factory default
+                    // (Aditya $25, Neha $24.50, anyone else $25, and the old shared $26).
                     rates = Object.assign({}, rr, lr);
                     Object.keys(rr).forEach(n => {
                         const lv = Number(lr[n]), rv = Number(rr[n]);
-                        if (!(lv > 0) || (lv === 26 && rv > 0 && rv !== 26)) rates[n] = rv;
+                        if (!(lv > 0) || (window.FamilyLogic.isFactoryBclRate(n, lv) && rv > 0 && !window.FamilyLogic.isFactoryBclRate(n, rv))) rates[n] = rv;
                     });
                     ratesUpdatedAt = ltsR;
+                }
+                rates = Object.assign({}, rates);
+
+                const localRateV = Number(local && local.bclRateMigrationV) || 0;
+                const remoteRateV = Number(remote && remote.bclRateMigrationV) || 0;
+                let bclRateMigrationV = Math.max(localRateV, remoteRateV);
+                if (localRateV >= 1 && remoteRateV < 1) {
+                    if (lr && Number(lr.Neha) > 0) rates.Neha = lr.Neha;
+                    Object.keys(rates).forEach(n => {
+                        if (n === 'Neha') return;
+                        if (Number(rr && rr[n]) === 26 && lr && Number(lr[n]) > 0 && Number(lr[n]) !== 26) rates[n] = lr[n];
+                    });
+                    bclRateMigrationV = 1;
+                } else if (remoteRateV >= 1 && localRateV < 1) {
+                    if (rr && Number(rr.Neha) > 0) rates.Neha = rr.Neha;
+                    Object.keys(rates).forEach(n => {
+                        if (n === 'Neha') return;
+                        if (Number(lr && lr[n]) === 26 && rr && Number(rr[n]) > 0 && Number(rr[n]) !== 26) rates[n] = rr[n];
+                    });
+                    bclRateMigrationV = 1;
+                } else if (bclRateMigrationV < 1) {
+                    const migrated = window.FamilyLogic.migrateBclDefaultRates(rates, 0);
+                    rates = migrated.rates;
+                    bclRateMigrationV = migrated.version;
                 }
 
                 const vPick = syncPickStamp(
@@ -4707,7 +4737,7 @@
                     (remote && remote.goalsUpdatedAt) || 0,
                     base && base.goals
                 );
-                return { state: { version: 1, rates: Object.assign({}, rates), ratesUpdatedAt, entries: out, completedDates, vehicles: vPick.value, vehiclesUpdatedAt: vPick.ts, goals: gPick.value, goalsUpdatedAt: gPick.ts }, report };
+                return { state: { version: 1, rates: Object.assign({}, rates), ratesUpdatedAt, bclRateMigrationV, entries: out, completedDates, vehicles: vPick.value, vehiclesUpdatedAt: vPick.ts, goals: gPick.value, goalsUpdatedAt: gPick.ts }, report };
             }
 
             function syncPickStamp(localVal, localTs, remoteVal, remoteTs, baseVal) {
@@ -4731,6 +4761,7 @@
                     Object.keys(e).sort().map(k => [k, syncSig(e[k])]),
                     Object.keys(c).sort(),
                     s.rates || {},
+                    s.bclRateMigrationV || 0,
                     s.vehicles || {},
                     s.goals || {}
                 ]);
@@ -4742,6 +4773,7 @@
                     version: 1,
                     rates: Object.assign({}, appState.rates),
                     ratesUpdatedAt: meta.ratesUpdatedAt || 0,
+                    bclRateMigrationV: appState.bclRateMigrationV || 1,
                     entries: appState.entries,
                     completedDates: appState.completedDates,
                     vehicles: appState.vehicles || {},
@@ -4755,8 +4787,9 @@
                 appState.entries = JSON.parse(JSON.stringify(m.entries));
                 appState.completedDates = JSON.parse(JSON.stringify(m.completedDates));
                 if (m.rates && typeof m.rates === 'object') {
-                    ['Aditya', 'Neha'].forEach(n => { if (typeof m.rates[n] === 'number' && m.rates[n] > 0) appState.rates[n] = m.rates[n]; });
+                    appState.rates = Object.assign({}, m.rates);
                 }
+                if (m.bclRateMigrationV) appState.bclRateMigrationV = m.bclRateMigrationV;
                 appState.vehicles = JSON.parse(JSON.stringify(m.vehicles || {}));
                 if (m.goals && typeof m.goals === 'object') appState.goals = JSON.parse(JSON.stringify(m.goals));
                 syncSetMeta({
@@ -4769,7 +4802,7 @@
                 });
                 // Same payload/keys as saveToStorage(), written without touching the unsaved-edits flag
                 try {
-                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, vehicles: appState.vehicles || {}, goals: appState.goals || {}, lastSavedAt: new Date().toISOString() });
+                    const payload = JSON.stringify({ rates: appState.rates, entries: appState.entries, completedDates: appState.completedDates, vehicles: appState.vehicles || {}, goals: appState.goals || {}, bclRateMigrationV: appState.bclRateMigrationV || 1, lastSavedAt: new Date().toISOString() });
                     localStorage.setItem(STORAGE_KEY, payload);
                     localStorage.setItem(BACKUP_STORAGE_KEY, payload);
                 } catch (err) {

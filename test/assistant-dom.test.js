@@ -10,12 +10,14 @@ let window;
 
 before(() => {
   let html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const logic = fs.readFileSync(path.join(__dirname, '..', 'lib', 'family-logic.js'), 'utf8');
   html = html.replace('<script src="https://cdn.tailwindcss.com"></script>', '<script>window.tailwind = {};</script>');
   html = html.replace(/<link href="https:\/\/fonts[^"]+" rel="stylesheet">/, '');
   const dom = new JSDOM(html, {
     url: 'https://akatyal0207-alt.github.io/family-income/',
     runScripts: 'dangerously',
     pretendToBeVisual: true,
+    beforeParse(window) { window.eval(logic); }
   });
   window = dom.window;
 });
@@ -56,13 +58,64 @@ describe('in-app questions', () => {
       entries: {},
       vehicles: { '2026-12-09': day },
       vehiclesUpdatedAt: 5,
-      rates: { Aditya: 26, Neha: 26 },
+      rates: { Aditya: 25, Neha: 24.5 },
+      bclRateMigrationV: 1,
       completedDates: {},
     };
-    const remote = { entries: {}, rates: { Aditya: 26, Neha: 26 }, completedDates: {} };
+    const remote = { entries: {}, rates: { Aditya: 25, Neha: 24.5 }, bclRateMigrationV: 1, completedDates: {} };
     const merged = window.FamilySync.merge(local, null, remote);
     assert.equal(merged.state.vehicles['2026-12-09'].tesla.kwh, 12);
     assert.equal(merged.state.vehicles['2026-12-09'].camry.liters, 20);
     assert.equal(merged.state.vehicles['2026-12-09'].camry.cost, 35);
+  });
+
+  it('migrates saved BC Liquor defaults once and leaves entry rates alone', () => {
+    const entry = { member: 'Neha', stream: 'BC Liquor • Daily Shift Hours', rate: 26, amount: 182, hours: 7 };
+    const merged = window.FamilySync.merge({
+      entries: { k: entry },
+      rates: { Aditya: 26, Neha: 30, Shanaya: 26 },
+      completedDates: {}
+    }, null, {
+      entries: {},
+      rates: { Aditya: 28, Neha: 26 },
+      completedDates: {}
+    });
+    assert.equal(merged.state.rates.Neha, 24.5);
+    assert.equal(merged.state.rates.Aditya, 28);
+    assert.equal(merged.state.rates.Shanaya, 25);
+    assert.equal(merged.state.bclRateMigrationV, 1);
+    assert.equal(merged.state.entries.k.rate, 26);
+    assert.equal(merged.state.entries.k.amount, 182);
+
+    const kept = window.FamilySync.merge({
+      entries: {},
+      rates: { Aditya: 26, Neha: 27 },
+      bclRateMigrationV: 1,
+      ratesUpdatedAt: 10,
+      completedDates: {}
+    }, null, {
+      entries: {},
+      rates: { Aditya: 25, Neha: 24.5 },
+      bclRateMigrationV: 1,
+      ratesUpdatedAt: 5,
+      completedDates: {}
+    });
+    assert.equal(kept.state.rates.Neha, 27);
+    assert.equal(kept.state.rates.Aditya, 26);
+
+    const oldPhone = window.FamilySync.merge({
+      entries: {},
+      rates: { Aditya: 25, Neha: 24.5 },
+      bclRateMigrationV: 1,
+      ratesUpdatedAt: 5,
+      completedDates: {}
+    }, null, {
+      entries: {},
+      rates: { Aditya: 26, Neha: 22 },
+      ratesUpdatedAt: 50,
+      completedDates: {}
+    });
+    assert.equal(oldPhone.state.rates.Neha, 24.5);
+    assert.equal(oldPhone.state.rates.Aditya, 25);
   });
 });
