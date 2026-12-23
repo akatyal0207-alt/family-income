@@ -39,6 +39,7 @@ function mockScriptApp(created, removed) {
         atHour(h) { rec.spec.hour = h; return b; },
         nearMinute(m) { rec.spec.minute = m; return b; },
         inTimezone(z) { rec.spec.tz = z; return b; },
+        after(ms) { rec.spec.after = ms; return b; },
         create() { created.push(rec); return rec; },
       };
       return b;

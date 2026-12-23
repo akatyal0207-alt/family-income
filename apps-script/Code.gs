@@ -128,6 +128,7 @@ function handle_(body) {
   if (body.action === 'pushConfig') return pushConfig_();
   if (body.action === 'pushSubscribe') return pushSubscribe_(body);
   if (body.action === 'pushUnsubscribe') return pushUnsubscribe_(body);
+  if (body.action === 'pushStatus') return pushStatus_(body);
 
   return { ok: false, error: 'unknown action' };
 }
@@ -647,6 +648,12 @@ function testVoiceParse() {
 //        reminderFollowup 23:00  -> push if TODAY still has no entries
 //        reminderMorning  11:00  -> push if YESTERDAY had no entries
 //        reminderWeekly   Mon 08:00 -> last Mon–Sun totals per person, per job, and grand total
+//        reminderNamitWeekly     Thu 09:00 -> Namit's Weekly Income if that Thursday is still empty
+//        reminderMonthly30th     daily 09:00 -> on the 30th (or the last day of February), missing monthly paydays
+//        reminderRetryPending    one-shot, ~12 minutes later, only if a reminder delivered nothing
+// The live editor may already have Namit / 30th triggers at other hours. This file keeps those
+// function names so a paste does not delete them. installReminderTriggers recreates them at the
+// hours above; skip that run if the live hours must stay as they are.
 // testNtfy() sends one test push right away, whatever is logged.
 // These functions only READ the State sheet; they never change app data.
 // Apps Script clock triggers fire within +/-15 minutes of the chosen minute.
@@ -657,7 +664,10 @@ var NTFY_TOPIC_PLACEHOLDER = 'REPLACE_WITH_TOPIC_FROM_SCRIPT_PROPERTY';
 var NTFY_SERVER = 'https://ntfy.sh/';
 var REMINDER_APP_URL = 'https://akatyal0207-alt.github.io/family-income/';
 var REMINDER_TZ = 'America/Vancouver';
-var REMINDER_HANDLERS = ['reminderNightly', 'reminderFollowup', 'reminderMorning', 'reminderWeekly'];
+var REMINDER_HANDLERS = ['reminderNightly', 'reminderFollowup', 'reminderMorning', 'reminderWeekly', 'reminderNamitWeekly', 'reminderMonthly30th', 'reminderRetryPending'];
+var REMINDER_RETRY_HANDLER = 'reminderRetryPending';
+var REMINDER_RETRY_PROP = 'REMINDER_RETRY';
+var REMINDER_RETRY_AFTER_MS = 12 * 60 * 1000;
 
 /** Run once from the editor. Recreates reminder triggers (safe to rerun). Does not write NTFY_TOPIC. */
 function installReminderTriggers() {
@@ -680,8 +690,11 @@ function installReminderTriggers() {
   ScriptApp.newTrigger('reminderMorning').timeBased().everyDays(1).atHour(11).nearMinute(0).inTimezone(REMINDER_TZ).create();
   // Monday ~8:00 America/Vancouver. Clock triggers fire within about ±15 minutes.
   ScriptApp.newTrigger('reminderWeekly').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8).nearMinute(0).inTimezone(REMINDER_TZ).create();
+  // Live projects may already run these two. Names match so a paste keeps the functions.
+  ScriptApp.newTrigger('reminderNamitWeekly').timeBased().onWeekDay(ScriptApp.WeekDay.THURSDAY).atHour(9).nearMinute(0).inTimezone(REMINDER_TZ).create();
+  ScriptApp.newTrigger('reminderMonthly30th').timeBased().everyDays(1).atHour(9).nearMinute(0).inTimezone(REMINDER_TZ).create();
   installBackupTrigger_();
-  var msg = 'Reminders installed: removed ' + removed + ' old trigger(s); created reminderNightly 21:30, reminderFollowup 23:00, reminderMorning 11:00, reminderWeekly Monday 08:00, backupStateDaily 03:00 (' + REMINDER_TZ + '). NTFY_TOPIC was not changed.';
+  var msg = 'Reminders installed: removed ' + removed + ' old trigger(s); created reminderNightly 21:30, reminderFollowup 23:00, reminderMorning 11:00, reminderWeekly Monday 08:00, reminderNamitWeekly Thursday 09:00, reminderMonthly30th daily 09:00 (sends only on the payday), backupStateDaily 03:00 (' + REMINDER_TZ + '). NTFY_TOPIC was not changed.';
   Logger.log(msg);
   return msg;
 }
@@ -692,12 +705,93 @@ function reminderMorning() { return reminderCheck_('morning', -1); }
 
 /** Monday morning: push last Mon–Sun totals (per person, per job, grand total). Reads state only. */
 function reminderWeekly() {
+  return reminderWeekly_(false);
+}
+
+function reminderWeekly_(isRetry) {
   var today = reminderTodayIso_();
   var text = weeklySummaryText_(readState_().state, today);
   var res = reminderDeliver_(text, 'Family Income — last week');
-  var out = { kind: 'weekly', date: today, sent: res.ok, via: res.via, detail: (res.ntfy && res.ntfy.detail) || '' };
+  var out = reminderLogFields_({ kind: 'weekly', date: today, sent: res.ok, via: res.via, detail: (res.ntfy && res.ntfy.detail) || '' }, res);
+  if (!res.ok && !isRetry) reminderScheduleRetry_({ kind: 'weekly', date: today });
   Logger.log(JSON.stringify(out));
   return out;
+}
+
+/**
+ * Thursday: remind if Namit's Weekly Income is not logged for today.
+ * Present on the live Apps Script project even when an older repo copy omitted it.
+ */
+function reminderNamitWeekly() {
+  return reminderNamitWeekly_(false);
+}
+
+function reminderNamitWeekly_(isRetry) {
+  var today = reminderTodayIso_();
+  var dow = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10)))).getUTCDay();
+  var out;
+  if (dow !== 4) {
+    out = { kind: 'namit', date: today, sent: false, skipped: 'not_thursday' };
+  } else if (reminderHasStream_(readState_().state, today, 'Namit', 'Weekly Income')) {
+    out = { kind: 'namit', date: today, sent: false, skipped: 'already_logged' };
+  } else {
+    var res = reminderDeliver_('Namit\'s Thursday Weekly Income is not logged yet — tap to open and log it.', 'Family Income');
+    out = reminderLogFields_({ kind: 'namit', date: today, sent: res.ok, via: res.via }, res);
+    if (!res.ok && !isRetry) reminderScheduleRetry_({ kind: 'namit', date: today });
+  }
+  Logger.log(JSON.stringify(out));
+  return out;
+}
+
+/**
+ * Daily 09:00 check. Sends only on the 30th, or the last day of February, and only
+ * when a monthly payday stream is still missing. Same payday rule as the app.
+ */
+function reminderMonthly30th() {
+  return reminderMonthly30th_(false);
+}
+
+function reminderMonthly30th_(isRetry) {
+  var today = reminderTodayIso_();
+  var out;
+  if (!reminderIsMonthlyPayday_(today)) {
+    out = { kind: 'monthly30', date: today, sent: false, skipped: 'not_payday' };
+  } else {
+    var missing = reminderMissingMonthly_(readState_().state, today);
+    if (!missing.length) {
+      out = { kind: 'monthly30', date: today, sent: false, skipped: 'already_logged' };
+    } else {
+      var res = reminderDeliver_('Monthly payday (' + reminderLabel_(today) + '): still missing ' + missing.join(', ') + ' — tap to open and log them.', 'Family Income');
+      out = reminderLogFields_({ kind: 'monthly30', date: today, missing: missing, sent: res.ok, via: res.via }, res);
+      if (!res.ok && !isRetry) reminderScheduleRetry_({ kind: 'monthly30', date: today });
+    }
+  }
+  Logger.log(JSON.stringify(out));
+  return out;
+}
+
+/** One-shot retry scheduled when a reminder delivered nothing. Re-checks the same rules. */
+function reminderRetryPending() {
+  var raw = '';
+  try { raw = String(PropertiesService.getScriptProperties().getProperty(REMINDER_RETRY_PROP) || ''); } catch (e) { raw = ''; }
+  try { PropertiesService.getScriptProperties().deleteProperty(REMINDER_RETRY_PROP); } catch (e2) {}
+  reminderClearRetryTriggers_();
+  var spec = null;
+  try { spec = raw ? JSON.parse(raw) : null; } catch (e3) { spec = null; }
+  if (!spec || !spec.kind) {
+    var empty = { kind: 'retry', sent: false, skipped: 'nothing_pending' };
+    Logger.log(JSON.stringify(empty));
+    return empty;
+  }
+  if (spec.kind === 'weekly') return reminderWeekly_(true);
+  if (spec.kind === 'namit') return reminderNamitWeekly_(true);
+  if (spec.kind === 'monthly30') return reminderMonthly30th_(true);
+  if (spec.kind === 'nightly') return reminderCheck_('nightly', 0, true);
+  if (spec.kind === 'followup') return reminderCheck_('followup', 0, true);
+  if (spec.kind === 'morning') return reminderCheck_('morning', -1, true);
+  var unknown = { kind: 'retry', sent: false, skipped: 'unknown_kind' };
+  Logger.log(JSON.stringify(unknown));
+  return unknown;
 }
 
 /** Editor helper: sends a test push immediately, regardless of logged entries. */
@@ -751,7 +845,7 @@ function reminderMessage_(kind, iso) {
   return 'No entries yet for ' + label + ' \u2014 tap to open and log today\'s income.';
 }
 
-function reminderCheck_(kind, dayOffset) {
+function reminderCheck_(kind, dayOffset, isRetry) {
   var iso = reminderShiftIso_(reminderTodayIso_(), dayOffset);
   var state = readState_().state;
   var count = reminderCountEntries_(state, iso);
@@ -760,10 +854,89 @@ function reminderCheck_(kind, dayOffset) {
     out = { kind: kind, date: iso, entries: count, sent: false };
   } else {
     var res = reminderDeliver_(reminderMessage_(kind, iso), 'Family Income');
-    out = { kind: kind, date: iso, entries: 0, sent: res.ok, status: res.ntfy && res.ntfy.status, via: res.via };
+    out = reminderLogFields_({ kind: kind, date: iso, entries: 0, sent: res.ok, via: res.via }, res);
+    if (!res.ok && !isRetry) reminderScheduleRetry_({ kind: kind, date: iso });
   }
   Logger.log(JSON.stringify(out));
   return out;
+}
+
+/** Attach web-push and ntfy results. Never logs endpoints, keys, or the ntfy topic. */
+function reminderLogFields_(out, res) {
+  var push = (res && res.push) || {};
+  var ntfy = (res && res.ntfy) || {};
+  out.status = ntfy.status;
+  out.push = {
+    attempted: Number(push.attempted) || 0,
+    ok: Number(push.ok) || 0,
+    remaining: push.remaining == null ? (Number(push.attempted) || 0) : Number(push.remaining),
+    error: push.error || '',
+    statuses: push.statuses || []
+  };
+  out.ntfy = { ok: Boolean(ntfy.ok), status: ntfy.status, skipped: Boolean(ntfy.skipped), detail: ntfy.detail || '' };
+  return out;
+}
+
+function reminderHasStream_(state, iso, member, stream) {
+  var entries = (state && state.entries) || {};
+  var found = false;
+  Object.keys(entries).forEach(function (k) {
+    var e = entries[k];
+    if (!e || typeof e !== 'object') return;
+    if (e.deleted === true || e.isDeleted === true || e.logged === false) return;
+    var d = (typeof e.date === 'string' && e.date) ? e.date : String(k).split('__')[0];
+    if (d !== iso) return;
+    var parts = String(k).split('__');
+    var m = e.member || parts[1] || '';
+    var s = e.stream || parts.slice(2).join('__') || '';
+    if (m === member && s === stream) found = true;
+  });
+  return found;
+}
+
+/** Same rule as the app: the 30th, or the last day of February. */
+function reminderIsMonthlyPayday_(iso) {
+  var y = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7)), d = Number(iso.slice(8, 10));
+  if (d === 30) return true;
+  if (m === 2) {
+    var last = new Date(Date.UTC(y, 2, 0)).getUTCDate();
+    return d === last;
+  }
+  return false;
+}
+
+function reminderMissingMonthly_(state, iso) {
+  var need = [
+    { member: 'Neha', stream: 'Monthly Salary', label: 'Neha Monthly Salary' },
+    { member: 'Shanaya', stream: 'Child Care Benefit', label: 'Shanaya Child Care Benefit' },
+    { member: 'S.K. Surendra Katyal', stream: 'Monthly Income', label: 'S.K. Monthly Income' }
+  ];
+  var missing = [];
+  need.forEach(function (row) {
+    if (!reminderHasStream_(state, iso, row.member, row.stream)) missing.push(row.label);
+  });
+  return missing;
+}
+
+function reminderClearRetryTriggers_() {
+  var existing = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === REMINDER_RETRY_HANDLER) ScriptApp.deleteTrigger(existing[i]);
+  }
+}
+
+function reminderScheduleRetry_(spec) {
+  try {
+    PropertiesService.getScriptProperties().setProperty(REMINDER_RETRY_PROP, JSON.stringify({
+      kind: spec.kind,
+      date: spec.date || ''
+    }));
+    reminderClearRetryTriggers_();
+    ScriptApp.newTrigger(REMINDER_RETRY_HANDLER).timeBased().after(REMINDER_RETRY_AFTER_MS).create();
+    Logger.log('Scheduled one reminder retry in 12 minutes because nothing was delivered.');
+  } catch (err) {
+    Logger.log('Could not schedule a reminder retry.');
+  }
 }
 
 function reminderTopic_() {
@@ -1040,6 +1213,15 @@ function pushWriteRows_(rows) {
   sh.getRange(2, 1, rows.length, 5).setValues(rows);
 }
 
+function pushWithLock_(fn) {
+  var lock = LockService && LockService.getScriptLock ? LockService.getScriptLock() : null;
+  if (lock && lock.tryLock) {
+    if (!lock.tryLock(25000)) return { ok: false, error: 'busy' };
+    try { return fn(); } finally { lock.releaseLock(); }
+  }
+  return fn();
+}
+
 function pushSubscribe_(body) {
   var sub = (body && body.subscription) || {};
   var endpoint = String(sub.endpoint || '');
@@ -1052,16 +1234,34 @@ function pushSubscribe_(body) {
     device: String(body.device || '').slice(0, 60),
     updatedAt: new Date().toISOString()
   };
-  var merged = pushUpsertRows_(pushReadRows_(), row);
-  pushWriteRows_(merged.rows);
-  return { ok: true, updated: merged.updated, count: merged.rows.length };
+  return pushWithLock_(function () {
+    var merged = pushUpsertRows_(pushReadRows_(), row);
+    pushWriteRows_(merged.rows);
+    return { ok: true, updated: merged.updated, count: merged.rows.length, registered: true };
+  });
 }
 
 function pushUnsubscribe_(body) {
   var endpoint = String((body && body.endpoint) || '');
-  var rows = pushReadRows_().filter(function (row) { return String(row[0]) !== endpoint; });
-  pushWriteRows_(rows);
-  return { ok: true, count: rows.length };
+  return pushWithLock_(function () {
+    var rows = pushReadRows_().filter(function (row) { return String(row[0]) !== endpoint; });
+    pushWriteRows_(rows);
+    return { ok: true, count: rows.length };
+  });
+}
+
+/** Whether this endpoint is on the PushSubs sheet. Does not return other endpoints. */
+function pushStatus_(body) {
+  var endpoint = String((body && body.endpoint) || '');
+  var rows = pushReadRows_();
+  var registered = false;
+  var count = 0;
+  rows.forEach(function (row) {
+    if (!row[0]) return;
+    count++;
+    if (endpoint && String(row[0]) === endpoint) registered = true;
+  });
+  return { ok: true, registered: registered, count: count };
 }
 
 /** Authorization header for one payload-less Web Push POST. Pure aside from the clock. */
@@ -1073,7 +1273,7 @@ function webPushAuthorization_(endpoint, vapid, nowSec) {
   return {
     Authorization: 'vapid t=' + jwt + ',k=' + vapid.publicKey,
     TTL: '86400',
-    Urgency: 'normal'
+    Urgency: 'high'
   };
 }
 
@@ -1094,24 +1294,60 @@ function webPushSendOne_(endpoint, vapid) {
   return { ok: status === 201 || status === 200 || status === 202, status: status };
 }
 
+/** Gone for good. 401/403/5xx/timeouts stay on the sheet. */
+function webPushGone_(status) {
+  return status === 404 || status === 410;
+}
+
+function webPushTransient_(status) {
+  return status === -1 || status === 0 || status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function webPushSendWithRetry_(endpoint, vapid) {
+  var result;
+  try { result = webPushSendOne_(endpoint, vapid); }
+  catch (err) { result = { ok: false, status: -1, error: String((err && err.message) || err).slice(0, 120) }; }
+  if (!result.ok && webPushTransient_(result.status)) {
+    try { Utilities.sleep(1000); } catch (e) {}
+    try { result = webPushSendOne_(endpoint, vapid); }
+    catch (err2) { result = { ok: false, status: -1, error: String((err2 && err2.message) || err2).slice(0, 120) }; }
+    result.retried = true;
+  }
+  return result;
+}
+
 function webPushBroadcast_() {
   var vapid = vapidConfig_();
-  if (!vapid) return { attempted: 0, ok: 0, error: 'no_vapid' };
+  if (!vapid) return { attempted: 0, ok: 0, remaining: 0, error: 'no_vapid', statuses: [] };
   var rows = pushReadRows_();
-  var keep = [];
+  var gone = {};
   var ok = 0;
+  var attempted = 0;
+  var statuses = [];
   rows.forEach(function (row) {
     var endpoint = String(row[0] || '');
     if (!endpoint) return;
-    var result;
-    try { result = webPushSendOne_(endpoint, vapid); }
-    catch (err) { result = { ok: false, status: -1, error: String((err && err.message) || err).slice(0, 120) }; }
-    if (result.status === 404 || result.status === 410) return;
-    keep.push(row);
-    if (result.ok) ok++;
+    attempted++;
+    var result = webPushSendWithRetry_(endpoint, vapid);
+    statuses.push(result.status);
+    if (webPushGone_(result.status)) gone[endpoint] = true;
+    else if (result.ok) ok++;
   });
-  if (keep.length !== rows.length) pushWriteRows_(keep);
-  return { attempted: rows.length, ok: ok, remaining: keep.length };
+  var remaining = attempted;
+  var dropped = Object.keys(gone).length;
+  if (dropped) {
+    pushWithLock_(function () {
+      // Re-read so a phone that re-subscribed during the send is not wiped.
+      var current = pushReadRows_();
+      var keep = current.filter(function (row) { return !gone[String(row[0] || '')]; });
+      remaining = keep.filter(function (row) { return row[0]; }).length;
+      if (keep.length !== current.length) pushWriteRows_(keep);
+      return { ok: true };
+    });
+  } else {
+    remaining = pushReadRows_().filter(function (row) { return row[0]; }).length;
+  }
+  return { attempted: attempted, ok: ok, remaining: remaining, statuses: statuses };
 }
 
 /**
@@ -1119,14 +1355,20 @@ function webPushBroadcast_() {
  * ntfy still sends unless Script Property NTFY_FALLBACK is "off" AND web push reached a phone.
  */
 function reminderDeliver_(message, title) {
-  var push = { attempted: 0, ok: 0 };
+  var push = { attempted: 0, ok: 0, remaining: 0, statuses: [] };
   try { push = webPushBroadcast_(); }
-  catch (err) { push = { attempted: 0, ok: 0, error: String((err && err.message) || err).slice(0, 160) }; }
+  catch (err) { push = { attempted: 0, ok: 0, remaining: 0, statuses: [], error: String((err && err.message) || err).slice(0, 160) }; }
   var fallback = String(PropertiesService.getScriptProperties().getProperty('NTFY_FALLBACK') || '').trim().toLowerCase();
   var ntfy;
   if (push.ok > 0 && fallback === 'off') ntfy = { ok: false, status: 0, skipped: true };
   else ntfy = reminderSendPush_(message, title);
   var via = (push.ok > 0 && ntfy.ok) ? 'webpush+ntfy' : (push.ok > 0 ? 'webpush' : (ntfy.ok ? 'ntfy' : 'none'));
+  Logger.log(JSON.stringify({
+    deliver: true,
+    via: via,
+    push: { attempted: push.attempted || 0, ok: push.ok || 0, remaining: push.remaining || 0, error: push.error || '', statuses: push.statuses || [] },
+    ntfy: { ok: Boolean(ntfy && ntfy.ok), status: ntfy && ntfy.status, skipped: Boolean(ntfy && ntfy.skipped) }
+  }));
   return { ok: push.ok > 0 || ntfy.ok, via: via, push: push, ntfy: ntfy };
 }
 

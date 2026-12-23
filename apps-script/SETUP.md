@@ -45,7 +45,10 @@ node scripts/generate-vapid-keys.js
    - `reminderFollowup` 23:00
    - `reminderMorning` 11:00
    - `reminderWeekly` Monday 08:00 (last Mon–Sun totals)
+   - `reminderNamitWeekly` Thursday 09:00 (Namit's Weekly Income, if that Thursday is still empty)
+   - `reminderMonthly30th` daily 09:00 (sends only on the 30th, or the last day of February, when a monthly payday is missing)
    - `backupStateDaily` 03:00
+   If the live project already has Namit or 30th triggers at other hours, leave those triggers and do not rerun `installReminderTriggers` unless you want the hours above. Pasting this `Code.gs` keeps the function names so those live triggers still have a function to run.
    - Time zone: America/Vancouver. Clock triggers fire within about ±15 minutes.
 2. `testNtfy` — one ntfy test push.
 3. `es256SelfTest` — after `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set. Logs whether `es256PublicUncompressed_(VAPID_PRIVATE_KEY)` equals `VAPID_PUBLIC_KEY`. Sends nothing. A mismatch means those two properties are not a pair.
@@ -59,12 +62,14 @@ Deploy a new web app version (Deploy > Manage deployments > pencil > New version
 1. On the phone, open the site in Chrome.
 2. Chrome menu > **Install app** (or **Add to Home screen**).
 3. Open **Family Income from the home-screen icon**, not from a browser tab.
-4. Tap the cloud icon > **Enable on this phone** > **Allow**.
-5. Run `testWebPush` in the Apps Script editor. The phone should show “Reminder — open the app to log income.” The body is generic because the push has no encrypted payload.
+4. Tap the cloud icon > **Enable on this phone** > **Allow**. After that first Allow, opening the installed app registers the phone again if the PushSubs sheet lost the row. The app does not ask for permission unless you tap Enable.
+5. Run `testWebPush` in the Apps Script editor. The phone should show “Reminder — open the app to log income.” The body is generic because the push has no encrypted payload. The log should show `attempted` of at least 1.
 6. When that notification shows up, set `NTFY_FALLBACK` to `off` if you do not want the ntfy copy as well.
+
+If reminders stop, open the installed app once. The cloud panel should say the phone is registered. A header chip “Phone not registered” means the browser has permission but the server has no row yet.
 
 iPhone: add to the Home Screen and use iOS 16.4 or newer, then enable from the installed icon.
 
 ## What the pushes contain
 
-Weekly (Monday) and the daily “nothing logged” reminders try Web Push first when a phone is subscribed, and still send ntfy until `NTFY_FALLBACK` is `off`. Web Push text is generic. ntfy still carries the full weekly totals and the specific reminder sentence.
+Weekly (Monday), Thursday Namit, the 30th monthly payday, and the daily “nothing logged” reminders try Web Push first when a phone is subscribed, and still send ntfy until `NTFY_FALLBACK` is `off`. Web Push uses Urgency `high`. Web Push text is generic. ntfy still carries the full weekly totals and the specific reminder sentence. Each reminder log includes the web push `attempted` / `ok` / `remaining` counts. A subscription row is removed only when the push service returns 404 or 410. If nothing is delivered, the script schedules one retry about 12 minutes later and checks the same rules again.
