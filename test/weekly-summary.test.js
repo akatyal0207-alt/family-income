@@ -113,7 +113,13 @@ describe('installReminderTriggers', () => {
     assert.equal(weekly.spec.hour, 8);
     assert.equal(weekly.spec.minute, 0);
     assert.equal(weekly.spec.tz, 'America/Vancouver');
-    assert.equal(box.created.length, 5);
+    assert.equal(box.created.length, 7);
+    const namit = box.created.find((t) => t.handler === 'reminderNamitWeekly');
+    assert.ok(namit);
+    assert.equal(namit.spec.day, 'THURSDAY');
+    const monthly = box.created.find((t) => t.handler === 'reminderMonthly30th');
+    assert.ok(monthly);
+    assert.equal(monthly.spec.hour, 9);
     const backup = box.created.find((t) => t.handler === 'backupStateDaily');
     assert.ok(backup);
     assert.equal(backup.spec.hour, 3);

@@ -60,6 +60,9 @@
                             class="px-2 py-0.5 rounded-full border text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap bg-white/10 text-slate-300 border-white/20">
                             ☁ Sync off
                         </button>
+                        <button type="button" id="pushServerChip" data-action="sync-open" class="hidden px-2 py-0.5 rounded-full border text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap bg-amber-400/20 text-amber-200 border-amber-300/40">
+                            Phone not registered
+                        </button>
                     </div>
                     <p id="headerTodaySubtext" class="text-[11px] sm:text-xs text-slate-400 font-medium truncate">5-Member Tracker • Locked Backup Active</p>
                 </div>
@@ -954,7 +957,7 @@
                     <button type="button" data-action="push-enable" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold">Enable on this phone</button>
                     <button type="button" data-action="push-disable" class="px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-extrabold">Turn off</button>
                 </div>
-                <p class="text-[10px] text-slate-500 leading-snug">Android Chrome: open the browser menu, choose Install app (or Add to Home screen), then open Family Income from the home-screen icon — not from the browser tab — and tap Enable. Allow the permission prompt. Until a notification shows up here, ntfy still sends the same reminders. iPhone needs the app on the Home Screen and iOS 16.4 or newer.</p>
+                <p class="text-[10px] text-slate-500 leading-snug">Android Chrome: open the browser menu, choose Install app (or Add to Home screen), then open Family Income from the home-screen icon — not from the browser tab — and tap Enable once. After that, opening the app registers this phone again if the server lost the subscription. The app never asks for permission unless you tap Enable. Until a notification shows up here, ntfy still sends the same reminders. iPhone needs the app on the Home Screen and iOS 16.4 or newer.</p>
             </div>
 
             <div id="syncConnectedActions" class="hidden grid grid-cols-2 gap-2">
@@ -5040,6 +5043,13 @@
                 if (open) { syncFillPanelFields(); syncSetStatus(syncState.status); pushRefreshStatus(); }
             }
 
+            const PUSH_OPT_OUT_KEY = 'family_income_push_opt_out_v1';
+            const PUSH_DB = 'family-income-push';
+            const PUSH_STORE = 'kv';
+            const PUSH_ENSURE_GAP_MS = 60000;
+            let pushEnsureAt = 0;
+            let pushEnsureInFlight = null;
+
             function pushB64ToUint8(s) {
                 let str = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
                 while (str.length % 4) str += '=';
@@ -5049,59 +5059,199 @@
                 return out;
             }
 
+            function pushSupported() {
+                return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+            }
+
+            function pushOptedOut() {
+                try { return localStorage.getItem(PUSH_OPT_OUT_KEY) === '1'; } catch (e) { return false; }
+            }
+
+            function pushSetOptOut(on) {
+                try {
+                    if (on) localStorage.setItem(PUSH_OPT_OUT_KEY, '1');
+                    else localStorage.removeItem(PUSH_OPT_OUT_KEY);
+                } catch (e) {}
+            }
+
             function pushSetStatus(text) {
                 const el = document.getElementById('pushStatusText');
                 if (el) el.textContent = text;
             }
 
+            function pushSetServerChip(show) {
+                document.getElementById('pushServerChip')?.classList.toggle('hidden', !show);
+            }
+
+            function openPushDb() {
+                return new Promise((resolve, reject) => {
+                    const req = indexedDB.open(PUSH_DB, 1);
+                    req.onupgradeneeded = () => {
+                        const db = req.result;
+                        if (!db.objectStoreNames.contains(PUSH_STORE)) db.createObjectStore(PUSH_STORE);
+                    };
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => reject(req.error);
+                });
+            }
+
+            async function pushSaveWorkerConfig(cfg, publicKey, enabled) {
+                if (!cfg) return;
+                try {
+                    const db = await openPushDb();
+                    await new Promise((resolve, reject) => {
+                        const tx = db.transaction(PUSH_STORE, 'readwrite');
+                        tx.objectStore(PUSH_STORE).put({
+                            url: cfg.url,
+                            key: cfg.key,
+                            publicKey: publicKey || '',
+                            device: syncGetMeta().deviceId,
+                            enabled: enabled !== false
+                        }, 'config');
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = () => reject(tx.error);
+                    });
+                } catch (err) { /* the page can still register without the worker copy */ }
+            }
+
+            async function pushClearWorkerConfig() {
+                try {
+                    const db = await openPushDb();
+                    await new Promise((resolve, reject) => {
+                        const tx = db.transaction(PUSH_STORE, 'readwrite');
+                        tx.objectStore(PUSH_STORE).delete('config');
+                        tx.oncomplete = () => resolve();
+                        tx.onerror = () => reject(tx.error);
+                    });
+                } catch (err) {}
+            }
+
+            function pushKeyBytesEqual(a, b) {
+                if (!a || !b) return false;
+                const left = a instanceof ArrayBuffer ? new Uint8Array(a) : new Uint8Array(a);
+                const right = b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b);
+                if (left.length !== right.length) return false;
+                for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+                return true;
+            }
+
+            async function pushGetOrCreateSubscription(publicKey) {
+                const reg = await navigator.serviceWorker.ready;
+                let sub = await reg.pushManager.getSubscription();
+                const want = pushB64ToUint8(publicKey);
+                if (sub && sub.options && sub.options.applicationServerKey && !pushKeyBytesEqual(sub.options.applicationServerKey, want)) {
+                    try { await sub.unsubscribe(); } catch (err) {}
+                    sub = null;
+                }
+                if (!sub) {
+                    sub = await reg.pushManager.subscribe({
+                        userVisibleOnly: true,
+                        applicationServerKey: want
+                    });
+                }
+                return sub;
+            }
+
             async function pushRefreshStatus() {
-                if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-                    pushSetStatus('This browser cannot receive web push. ntfy reminders still work.');
+                const logic = window.FamilyLogic;
+                if (!pushSupported()) {
+                    pushSetStatus(logic ? logic.pushStatusText({ supported: false }) : 'This browser cannot receive web push. ntfy reminders still work.');
+                    pushSetServerChip(false);
                     return;
                 }
                 try {
+                    const cfg = syncGetConfig();
                     const reg = await navigator.serviceWorker.ready;
                     const sub = await reg.pushManager.getSubscription();
-                    if (sub) pushSetStatus('This phone is subscribed. Reminders can show up as app notifications.');
-                    else if (Notification.permission === 'denied') pushSetStatus('Notifications are blocked. Allow them in Chrome site settings, then try again.');
-                    else pushSetStatus(syncGetConfig() ? 'Not subscribed on this phone yet.' : 'Connect Cloud Sync first, then enable notifications.');
+                    let serverRegistered = null;
+                    if (cfg && sub) {
+                        try {
+                            const st = await syncRequest(cfg, { action: 'pushStatus', endpoint: sub.endpoint });
+                            serverRegistered = Boolean(st && st.registered);
+                        } catch (err) { serverRegistered = null; }
+                    } else if (cfg && Notification.permission === 'granted' && !pushOptedOut()) {
+                        serverRegistered = false;
+                    }
+                    const text = logic ? logic.pushStatusText({
+                        supported: true,
+                        syncConnected: Boolean(cfg),
+                        permission: Notification.permission,
+                        optedOut: pushOptedOut(),
+                        hasBrowserSub: Boolean(sub),
+                        serverRegistered: serverRegistered
+                    }) : (sub ? 'This phone is subscribed.' : 'Not subscribed on this phone yet.');
+                    pushSetStatus(text);
+                    pushSetServerChip(Boolean(cfg) && Notification.permission === 'granted' && !pushOptedOut() && serverRegistered === false);
                 } catch (err) {
                     pushSetStatus('Could not check the notification subscription.');
                 }
             }
 
+            async function pushEnsureRegistered(opts) {
+                const force = Boolean(opts && opts.force);
+                const logic = window.FamilyLogic;
+                const cfg = syncGetConfig();
+                const allowed = logic ? logic.pushShouldAutoRegister({
+                    supported: pushSupported(),
+                    syncConnected: Boolean(cfg),
+                    optedOut: pushOptedOut(),
+                    permission: pushSupported() ? Notification.permission : 'denied'
+                }) : (pushSupported() && cfg && !pushOptedOut() && Notification.permission === 'granted');
+                if (!allowed) {
+                    pushSetServerChip(false);
+                    return { ok: false, skipped: true };
+                }
+                if (!force && Date.now() - pushEnsureAt < PUSH_ENSURE_GAP_MS) return { ok: true, skipped: true };
+                if (pushEnsureInFlight) return pushEnsureInFlight;
+                pushEnsureInFlight = (async () => {
+                    pushEnsureAt = Date.now();
+                    let info;
+                    try { info = await syncRequest(cfg, { action: 'pushConfig' }); }
+                    catch (err) { return { ok: false, error: 'offline' }; }
+                    if (!info || !info.publicKey) return { ok: false, error: 'no_vapid' };
+                    await pushSaveWorkerConfig(cfg, info.publicKey, true);
+                    const sub = await pushGetOrCreateSubscription(info.publicKey);
+                    const json = sub.toJSON();
+                    const saved = await syncRequest(cfg, {
+                        action: 'pushSubscribe',
+                        subscription: { endpoint: json.endpoint, keys: json.keys || {} },
+                        device: syncGetMeta().deviceId
+                    });
+                    const registered = Boolean(saved && saved.ok);
+                    pushSetServerChip(!registered);
+                    if (registered) {
+                        pushSetStatus(logic ? logic.pushStatusText({
+                            supported: true, syncConnected: true, permission: 'granted',
+                            optedOut: false, hasBrowserSub: true, serverRegistered: true
+                        }) : 'This phone is registered.');
+                    }
+                    return { ok: registered, registered: registered };
+                })().catch(() => ({ ok: false })).finally(() => { pushEnsureInFlight = null; });
+                return pushEnsureInFlight;
+            }
+
             async function pushEnable() {
                 const cfg = syncGetConfig();
                 if (!cfg) { pushSetStatus('Connect Cloud Sync first (the same key the app already uses).'); return; }
-                if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+                if (!pushSupported()) {
                     pushSetStatus('This browser cannot receive web push. ntfy reminders still work.');
                     return;
                 }
                 let perm;
                 try { perm = await Notification.requestPermission(); } catch (err) { perm = 'denied'; }
                 if (perm !== 'granted') { pushSetStatus('Permission was not granted.'); return; }
+                pushSetOptOut(false);
                 pushSetStatus('Asking the sync script for the notification key…');
-                let info;
-                try { info = await syncRequest(cfg, { action: 'pushConfig' }); }
-                catch (err) { pushSetStatus(err && err.message ? err.message : 'Could not reach the sync script.'); return; }
-                if (!info || !info.publicKey) {
-                    pushSetStatus('Web push is not set up on the script yet (VAPID keys). ntfy still sends reminders.');
-                    return;
-                }
                 try {
-                    const reg = await navigator.serviceWorker.ready;
-                    const sub = await reg.pushManager.subscribe({
-                        userVisibleOnly: true,
-                        applicationServerKey: pushB64ToUint8(info.publicKey)
-                    });
-                    const json = sub.toJSON();
-                    await syncRequest(cfg, {
-                        action: 'pushSubscribe',
-                        subscription: { endpoint: json.endpoint, keys: json.keys || {} },
-                        device: syncGetMeta().deviceId
-                    });
-                    pushSetStatus('Notifications on for this phone. A reminder will show “Open the app to log income” until you confirm it, then you can set NTFY_FALLBACK to off.');
-                    showToast('Notifications enabled on this phone');
+                    const result = await pushEnsureRegistered({ force: true });
+                    if (result && result.ok) {
+                        pushSetStatus('Notifications on for this phone. A reminder will show “Open the app to log income” until you confirm it, then you can set NTFY_FALLBACK to off.');
+                        showToast('Notifications enabled on this phone');
+                    } else if (result && result.error === 'no_vapid') {
+                        pushSetStatus('Web push is not set up on the script yet (VAPID keys). ntfy still sends reminders.');
+                    } else {
+                        pushSetStatus('Could not subscribe. Install the app from the Chrome menu, open the home-screen icon, and try again.');
+                    }
                 } catch (err) {
                     pushSetStatus('Could not subscribe. Install the app from the Chrome menu, open the home-screen icon, and try again.');
                 }
@@ -5109,6 +5259,7 @@
 
             async function pushDisable() {
                 const cfg = syncGetConfig();
+                pushSetOptOut(true);
                 let endpoint = '';
                 try {
                     const reg = await navigator.serviceWorker.ready;
@@ -5121,6 +5272,8 @@
                 if (cfg && endpoint) {
                     try { await syncRequest(cfg, { action: 'pushUnsubscribe', endpoint }); } catch (err) {}
                 }
+                await pushClearWorkerConfig();
+                pushSetServerChip(false);
                 pushSetStatus('Notifications are off on this phone. ntfy reminders are unchanged.');
                 showToast('Notifications turned off on this phone');
             }
@@ -5175,14 +5328,23 @@
                 if (!cfg) return;
                 syncStartPolling();
                 syncNow('load');
+                pushEnsureRegistered();
             }
             const syncOnFocus = () => {
-                if (!syncGetConfig() || document.visibilityState === 'hidden') return;
+                if (document.visibilityState === 'hidden') return;
+                pushEnsureRegistered();
+                if (!syncGetConfig()) return;
                 if (Date.now() - syncState.lastAttemptAt < SYNC_FOCUS_MIN_GAP_MS) return;
                 syncNow('focus');
             };
             window.addEventListener('focus', syncOnFocus);
             document.addEventListener('visibilitychange', syncOnFocus);
+            window.addEventListener('pageshow', () => { pushEnsureRegistered(); });
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.addEventListener('message', (event) => {
+                    if (event.data && event.data.type === 'push-subscription-changed') pushEnsureRegistered({ force: true });
+                });
+            }
             window.addEventListener('online', () => { if (syncGetConfig()) syncNow('online'); });
             window.addEventListener('offline', () => { if (syncGetConfig()) syncSetStatus('offline'); });
             window.addEventListener('hashchange', () => { if (syncConsumeHash()) syncNow('connect'); });
@@ -5193,6 +5355,11 @@
                 buildSetupLink: (u, k) => syncBuildSetupLink({ url: u, key: k }),
                 status: () => ({ status: syncState.status, detail: syncState.detail, meta: syncGetMeta() }),
                 syncNow: () => syncNow('test')
+            };
+            window.FamilyPush = {
+                shouldAutoRegister: (opts) => window.FamilyLogic && window.FamilyLogic.pushShouldAutoRegister(opts),
+                statusText: (opts) => window.FamilyLogic && window.FamilyLogic.pushStatusText(opts),
+                ensureRegistered: (opts) => pushEnsureRegistered(opts)
             };
 
 
@@ -5210,7 +5377,9 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', function () {
-                navigator.serviceWorker.register('sw.js');
+                navigator.serviceWorker.register('sw.js').then(function () {
+                    if (window.FamilyPush && window.FamilyPush.ensureRegistered) window.FamilyPush.ensureRegistered();
+                }).catch(function () {});
             });
         }
     </script>

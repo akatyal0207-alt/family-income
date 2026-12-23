@@ -26,7 +26,7 @@ function box(props) {
       },
     },
     Logger: { log() {} },
-    Utilities: {},
+    Utilities: { sleep() {} },
     LockService: {},
     ContentService: {},
     SpreadsheetApp: {},
@@ -95,7 +95,7 @@ describe('web push', () => {
 
   it('sends a payload-less push without Content-Length, which UrlFetchApp rejects', () => {
     const b = box();
-    b.webPushAuthorization_ = () => ({ Authorization: 'vapid t=x,k=y', TTL: '86400', Urgency: 'normal' });
+    b.webPushAuthorization_ = () => ({ Authorization: 'vapid t=x,k=y', TTL: '86400', Urgency: 'high' });
     const res = b.webPushSendOne_('https://fcm.googleapis.com/fcm/send/abc', {});
     assert.equal(res.status, 200);
     const opts = b.fetches[0].opts;

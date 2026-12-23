@@ -23,6 +23,19 @@ before(() => {
 });
 
 describe('in-app questions', () => {
+  it('does not auto-prompt for notification permission', () => {
+    assert.equal(window.FamilyPush.shouldAutoRegister({
+      supported: true, syncConnected: true, optedOut: false, permission: 'default',
+    }), false);
+    assert.equal(window.FamilyPush.shouldAutoRegister({
+      supported: true, syncConnected: true, optedOut: false, permission: 'granted',
+    }), true);
+    assert.match(window.FamilyPush.statusText({
+      supported: true, syncConnected: true, permission: 'granted',
+      optedOut: false, hasBrowserSub: true, serverRegistered: false,
+    }), /not registered on the server/);
+  });
+
   it('treats English and Hinglish totals as questions, not new entries', () => {
     const fa = window.FamilyAssistant;
     assert.equal(fa.isQuestion('how much did Aditya make this week?'), true);

@@ -1,4 +1,4 @@
-const CACHE = "family-income-v-20261216c";
+const CACHE = "family-income-v-20261223a";
 const PRECACHE = /*PRECACHE_START*/["./","apple-touch-icon.png","badge-96.png","favicon-16.png","favicon-32.png","favicon.ico","icon-192.png","icon-512.png","maskable-192.png","maskable-512.png","index.html","lib/family-logic.js","logo.svg","manifest.webmanifest","notif-icon-192.png"]/*PRECACHE_END*/;
 
 const EXTRA_URLS = [
@@ -36,6 +36,77 @@ self.addEventListener("activate", (event) => {
       await self.clients.claim();
     })(),
   );
+});
+
+const PUSH_DB = "family-income-push";
+const PUSH_STORE = "kv";
+
+function pushB64ToUint8(s) {
+  let str = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+  while (str.length % 4) str += "=";
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function openPushDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(PUSH_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PUSH_STORE)) db.createObjectStore("kv");
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function readPushConfig() {
+  return openPushDb().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(PUSH_STORE, "readonly");
+    const req = tx.objectStore(PUSH_STORE).get("config");
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  }));
+}
+
+async function registerPushWithServer(cfg, sub) {
+  if (!cfg || !cfg.url || !cfg.key || !sub) return;
+  const json = sub.toJSON();
+  await fetch(cfg.url, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({
+      action: "pushSubscribe",
+      key: cfg.key,
+      subscription: { endpoint: json.endpoint, keys: json.keys || {} },
+      device: cfg.device || "",
+    }),
+    redirect: "follow",
+    cache: "no-store",
+    credentials: "omit",
+  });
+}
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    const cfg = await readPushConfig().catch(() => null);
+    const key = (event.oldSubscription && event.oldSubscription.options && event.oldSubscription.options.applicationServerKey)
+      || (cfg && cfg.publicKey ? pushB64ToUint8(cfg.publicKey) : null);
+    if (!key) {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      clients.forEach((client) => client.postMessage({ type: "push-subscription-changed" }));
+      return;
+    }
+    const sub = await self.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: key,
+    });
+    if (cfg && cfg.enabled !== false) await registerPushWithServer(cfg, sub);
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    clients.forEach((client) => client.postMessage({ type: "push-subscription-changed" }));
+  })());
 });
 
 self.addEventListener("push", (event) => {
